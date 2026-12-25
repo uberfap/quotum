@@ -1,6 +1,6 @@
 use quotum_core::{
     AppSettings, DashboardSnapshot, data_dir, get_or_create_pairing_token, load_settings,
-    save_settings as persist_settings,
+    parse_google_auth_index, save_settings as persist_settings,
 };
 use quotum_providers::{
     collect_dashboard_snapshot, detect_zen_browser, install_native_host as register_native_host,
@@ -111,8 +111,16 @@ fn install_native_host() -> Result<String, String> {
 }
 
 #[tauri::command]
-fn connect_provider(provider: String, account_index: Option<u32>) -> Result<ConnectResult, String> {
-    let idx = account_index.unwrap_or(0);
+fn connect_provider(
+    provider: String,
+    account_index: Option<u32>,
+    external_id: Option<String>,
+) -> Result<ConnectResult, String> {
+    let idx = external_id
+        .as_deref()
+        .and_then(parse_google_auth_index)
+        .or(account_index)
+        .unwrap_or(0);
     let pairing_token = get_or_create_pairing_token()?;
     let (mut registered, _) = is_native_host_registered();
     if !registered && let Some(host_exe) = find_host_exe() {
@@ -122,6 +130,10 @@ fn connect_provider(provider: String, account_index: Option<u32>) -> Result<Conn
     let (zen_path, _) = detect_zen_browser();
     let url = if provider.eq_ignore_ascii_case("gemini") {
         format!("https://gemini.google.com/u/{idx}/usage")
+    } else if provider.eq_ignore_ascii_case("chatgpt-dot") {
+        "https://chatgpt.com/dots".to_string()
+    } else if provider.eq_ignore_ascii_case("chatgpt-codex") {
+        "https://chatgpt.com/".to_string()
     } else {
         // Free plan has no /settings/usage page; open normal Claude chat so companion observes reply metadata
         "https://claude.ai/".to_string()
@@ -137,16 +149,21 @@ fn connect_provider(provider: String, account_index: Option<u32>) -> Result<Conn
     let message = if provider.eq_ignore_ascii_case("gemini") {
         if zen_launched {
             format!(
-                "Opened Gemini Account {} (/u/{idx}) in Zen Browser. Ensure the quotum companion is loaded and paired with the token below.",
-                idx + 1
+                "Opened Gemini (/u/{idx}) in Zen Browser. Ensure the quotum companion is paired and reload the usage page."
             )
         } else {
             format!(
                 "Zen Browser was not auto-detected. Open {url} in Zen with the quotum companion paired."
             )
         }
+    } else if provider.eq_ignore_ascii_case("chatgpt-dot") {
+        if zen_launched {
+            "Opened chatgpt.com/dots in Zen Browser. quotum passively watches for Dot usage or resting reset notices, or you can set a manual reset time below.".into()
+        } else {
+            "Open https://chatgpt.com/dots in Zen Browser with the quotum companion paired, or set a manual reset time.".into()
+        }
     } else if zen_launched {
-        "Opened Claude in Zen Browser. On Claude Free, quotum passively reads quota metadata from your next normal chat reply (no artificial prompts are sent).".into()
+        "Opened Claude in Zen Browser. For multiple Claude accounts, sign into each account in a separate Zen Container; quotum passively reads quota metadata from normal chat replies.".into()
     } else {
         "Zen Browser was not auto-detected. Open https://claude.ai/ in Zen with the quotum companion paired.".into()
     };
@@ -160,6 +177,62 @@ fn connect_provider(provider: String, account_index: Option<u32>) -> Result<Conn
         zen_launched,
         message,
     })
+}
+
+#[tauri::command]
+fn set_dot_manual_reset(
+    account_id: String,
+    reset_at_iso: Option<String>,
+) -> Result<AppSettings, String> {
+    let mut settings = load_settings();
+    let parsed = match reset_at_iso
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(iso) => Some(
+            chrono::DateTime::parse_from_rfc3339(iso)
+                .map_err(|e| format!("invalid reset timestamp: {e}"))?
+                .with_timezone(&chrono::Utc),
+        ),
+        None => None,
+    };
+    let acct = settings
+        .accounts
+        .iter_mut()
+        .find(|a| a.id == account_id)
+        .ok_or_else(|| format!("account not found: {account_id}"))?;
+    acct.dot_manual_reset_at = parsed;
+    persist_settings(&settings)?;
+    Ok(settings)
+}
+
+#[tauri::command]
+fn notify_dot_available(account_label: String) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let safe_label = account_label.replace('\'', "");
+        let script = format!(
+            "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null; \
+             $xml = [Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02); \
+             $nodes = $xml.GetElementsByTagName('text'); \
+             $nodes.Item(0).AppendChild($xml.CreateTextNode('quotum — Dot available')) | Out-Null; \
+             $nodes.Item(1).AppendChild($xml.CreateTextNode('{safe_label}: Dot daily allowance has reset.')) | Out-Null; \
+             $toast = [Windows.UI.Notifications.ToastNotification]::new($xml); \
+             [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('com.uberfap.quotum').Show($toast)"
+        );
+        let _ = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &script])
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn();
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = account_label;
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -334,6 +407,8 @@ pub fn run() {
             save_settings,
             install_native_host,
             connect_provider,
+            set_dot_manual_reset,
+            notify_dot_available,
             open_companion_folder,
             open_main_window
         ])

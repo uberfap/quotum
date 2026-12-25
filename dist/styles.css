@@ -222,6 +222,165 @@ main::-webkit-scrollbar-thumb {
   align-items: center;
   gap: 7px;
   min-width: 0;
+  cursor: pointer;
+  user-select: none;
+}
+
+.provider-chevron {
+  width: 12px;
+  height: 12px;
+  color: var(--muted);
+  flex-shrink: 0;
+  transition: transform 0.14s ease;
+}
+
+.provider.collapsed .provider-chevron {
+  transform: rotate(-90deg);
+}
+
+.provider.collapsed .provider-body {
+  display: none;
+}
+
+.provider-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.provider-manage-btn {
+  width: 20px;
+  height: 20px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  border-radius: 4px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0.45;
+  padding: 0;
+  font-size: 13px;
+  line-height: 1;
+}
+
+.provider:hover .provider-manage-btn,
+.provider-manage-btn:hover {
+  opacity: 1;
+  background: var(--hover);
+  color: var(--fg);
+}
+
+/* Nested Dot daily allowance row under ChatGPT account */
+.dot-subrow {
+  margin-top: 7px;
+  padding: 6px 8px;
+  border-left: 2px solid var(--line-strong);
+  background: var(--surface);
+  border-radius: 0 4px 4px 0;
+}
+
+.dot-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.dot-title {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--fg-secondary);
+}
+
+.dot-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 10.5px;
+  color: var(--muted);
+}
+
+.dot-countdown {
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--fg);
+  margin-top: 2px;
+}
+
+.dot-countdown.exhausted {
+  color: var(--bad);
+}
+
+.dot-manual-form {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  flex-wrap: wrap;
+}
+
+.dot-manual-form input[type="datetime-local"] {
+  background: var(--bg);
+  color: var(--fg);
+  border: 1px solid var(--line-strong);
+  border-radius: 4px;
+  padding: 2px 5px;
+  font-size: 11px;
+  font-family: inherit;
+}
+
+.btn-xs {
+  padding: 1px 6px;
+  font-size: 10px;
+}
+
+/* Settings account cards */
+.acct-card {
+  padding: 7px 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  margin-bottom: 6px;
+}
+
+.acct-card-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 5px;
+}
+
+.acct-card-top input[type="text"] {
+  flex: 1 1 auto;
+  width: auto;
+  min-width: 80px;
+}
+
+.acct-card-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 10.5px;
+  color: var(--muted);
+}
+
+.acct-card-meta label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+}
+
+.acct-ext-input {
+  width: 96px !important;
+  padding: 2px 5px !important;
+  font-size: 10.5px !important;
 }
 
 .provider-icon {

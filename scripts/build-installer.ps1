@@ -5,7 +5,7 @@ Set-Location $root
 Write-Output "1. Packaging Zen Browser companion XPI..."
 $distDir = Join-Path $root "browser-companion\dist"
 New-Item -ItemType Directory -Force -Path $distDir | Out-Null
-$xpiPath = Join-Path $distDir "quotum-companion-0.2.0.xpi"
+$xpiPath = Join-Path $distDir "quotum-companion-0.3.1.xpi"
 if (Test-Path $xpiPath) { Remove-Item $xpiPath -Force }
 python -c "
 import zipfile, os

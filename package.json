@@ -1,26 +1,39 @@
 {
   "name": "quotum",
-  "version": "1.0.0",
+  "version": "0.1.0",
   "description": "Unified AI subscription usage monitor for Windows",
-  "main": "index.js",
-  "directories": {
-    "doc": "docs"
-  },
-  "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
-  },
+  "author": "Skander Jeddi",
+  "license": "MIT",
+  "homepage": "https://uberfap.github.io/quotum/",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/uberfap/quotum.git"
   },
-  "keywords": [],
-  "author": "",
-  "license": "ISC",
-  "type": "commonjs",
   "bugs": {
     "url": "https://github.com/uberfap/quotum/issues"
   },
-  "homepage": "https://github.com/uberfap/quotum#readme",
+  "keywords": [
+    "ai",
+    "quota",
+    "usage-monitor",
+    "windows",
+    "tauri",
+    "rust",
+    "system-tray",
+    "chatgpt",
+    "codex",
+    "gemini",
+    "claude",
+    "antigravity",
+    "zen-browser"
+  ],
+  "directories": {
+    "doc": "docs"
+  },
+  "scripts": {
+    "tauri": "tauri",
+    "build:installer": "powershell -ExecutionPolicy Bypass -File scripts/build-installer.ps1"
+  },
   "devDependencies": {
     "@tauri-apps/cli": "^2.13.1"
   },

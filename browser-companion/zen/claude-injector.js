@@ -13,10 +13,13 @@
 
   const INJECTOR_SOURCE = "quotum-claude-injector";
   const origFetch = window.fetch.bind(window);
+  const ORG_PATH_RE = /^\/api\/organizations\/([^/]+)(?:\/|$)/;
   const CLASSIC_COMPLETION_RE =
     /^\/api\/organizations\/([^/]+)\/chat_conversations\/[^/]+\/(?:retry_)?completion$/;
   const STREAM_TIMELINE_RE =
     /^\/claudeai-rpc\/[\w.]*ConversationService\/StreamTimeline$/;
+
+  let cachedOrgId = null;
 
   const MIN_EPOCH_SEC = 1700000000; // 2023-11-14
   const MAX_EPOCH_SEC = 4102444800; // 2100-01-01
@@ -61,12 +64,54 @@
     };
   }
 
-  function emitObservation(windows, source, streamMiss) {
+  function rememberOrgId(orgId) {
+    if (typeof orgId === "string" && orgId.trim()) {
+      cachedOrgId = orgId.trim();
+    }
+  }
+
+  function extractAccountHint() {
+    try {
+      const selectors = [
+        'button[aria-label*="@"]',
+        'a[aria-label*="@"]',
+        'button[data-testid*="user-menu"]',
+        'button[data-testid*="account"]',
+        'button[aria-label*="Account"]',
+        'button[aria-label*="Profile"]',
+        'button[aria-label*="Workspace"]'
+      ];
+      for (const sel of selectors) {
+        const els = document.querySelectorAll(sel);
+        for (const el of els) {
+          const label = (el.getAttribute("aria-label") || "").trim();
+          if (label) {
+            const emailMatch = label.match(/([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/);
+            if (emailMatch) return emailMatch[1].trim();
+            if (label.length <= 64 && !/^(account|profile|menu|user menu|settings)$/i.test(label)) {
+              return label;
+            }
+          }
+          const text = (el.textContent || "").trim();
+          const textEmail = text.match(/([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/);
+          if (textEmail) return textEmail[1].trim();
+        }
+      }
+    } catch (_) {
+      // Ignore DOM access issues.
+    }
+    return null;
+  }
+
+  function emitObservation(windows, source, streamMiss, orgId) {
+    const effectiveOrgId =
+      typeof orgId === "string" && orgId.trim() ? orgId.trim() : cachedOrgId;
     const payload = {
       type: "observation",
       provider: "claude",
       account_index: 0,
-      account_hint: null,
+      account_key: effectiveOrgId ? `org:${effectiveOrgId}` : null,
+      account_hint: extractAccountHint(),
       subscription_tier: "Free",
       observed_at: new Date().toISOString(),
       source,
@@ -157,7 +202,7 @@
     return [];
   }
 
-  async function inspectClassicSse(res) {
+  async function inspectClassicSse(res, orgId) {
     if (!res.body || typeof res.body.getReader !== "function") return;
     const reader = res.body.getReader();
     const decoder = new TextDecoder("utf-8", { fatal: false });
@@ -201,13 +246,13 @@
     }
 
     if (latestWindows.length > 0) {
-      emitObservation(latestWindows, "zen-companion:stream-limit", false);
+      emitObservation(latestWindows, "zen-companion:stream-limit", false, orgId);
     } else if (res.ok) {
-      emitObservation([], "zen-companion:stream-limit", true);
+      emitObservation([], "zen-companion:stream-limit", true, orgId);
     }
   }
 
-  async function inspectClassicJson(res) {
+  async function inspectClassicJson(res, orgId) {
     try {
       const text = await res.text();
       if (!text.includes("message_limit") && !text.includes("resetsAt") && !text.includes("resets_at")) {
@@ -216,7 +261,7 @@
       const parsed = JSON.parse(text);
       const windows = extractMessageLimitFromJson(parsed);
       if (windows.length > 0) {
-        emitObservation(windows, "zen-companion:limit-refused", false);
+        emitObservation(windows, "zen-companion:limit-refused", false, orgId);
       }
     } catch (_) {
       // Ignore non-JSON or unrelated error responses.
@@ -526,7 +571,13 @@
 
   window.fetch = function wrappedClaudeFetch(input) {
     const pathname = extractPathname(input);
-    const isClassic = CLASSIC_COMPLETION_RE.test(pathname);
+    const orgMatch = ORG_PATH_RE.exec(pathname);
+    if (orgMatch && orgMatch[1]) {
+      rememberOrgId(orgMatch[1]);
+    }
+    const classicMatch = CLASSIC_COMPLETION_RE.exec(pathname);
+    const isClassic = Boolean(classicMatch);
+    const classicOrgId = classicMatch && classicMatch[1] ? classicMatch[1] : cachedOrgId;
     const isTimeline = !isClassic && STREAM_TIMELINE_RE.test(pathname);
 
     const promise = origFetch.apply(this, arguments);
@@ -537,10 +588,10 @@
           if (!res) return;
           const ct = (res.headers.get("content-type") || "").toLowerCase();
           if (ct.includes("text/event-stream")) {
-            return inspectClassicSse(res.clone());
+            return inspectClassicSse(res.clone(), classicOrgId);
           }
           if (ct.includes("application/json")) {
-            return inspectClassicJson(res.clone());
+            return inspectClassicJson(res.clone(), classicOrgId);
           }
         })
         .catch(() => {});

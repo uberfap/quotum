@@ -2756,6 +2756,7 @@ dependencies = [
 name = "quotum-desktop"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "log",
  "quotum-core",
  "quotum-providers",

@@ -300,48 +300,102 @@
   function parseResetText(sectionText) {
     if (!sectionText) return null;
     const now = new Date();
+    const MONTHS = {
+      jan: 0, january: 0, feb: 1, february: 1, mar: 2, march: 2,
+      apr: 3, april: 3, may: 4, jun: 5, june: 5, jul: 6, july: 6,
+      aug: 7, august: 7, sep: 8, sept: 8, september: 8,
+      oct: 9, october: 9, nov: 10, november: 10, dec: 11, december: 11
+    };
+    const DAYS = {
+      sun: 0, sunday: 0, mon: 1, monday: 1, tue: 2, tues: 2, tuesday: 2,
+      wed: 3, wednesday: 3, thu: 4, thur: 4, thurs: 4, thursday: 4,
+      fri: 5, friday: 5, sat: 6, saturday: 6
+    };
 
-    // e.g. "Resets December 26 at 13:00" / "Resets Dec 26, 2026 at 1:00 PM" / "Resets Dec 26, 13:00"
-    const monthDayTime = sectionText.match(
-      /resets?\s+(?:on\s+)?([A-Za-z]{3,9})\s+(\d{1,2})(?:,?\s*(\d{4}))?(?:\s+at|\s*,)?\s+(\d{1,2}):(\d{2})(?:\s*(AM|PM))?/i
+    function applyAmPm(hour, ampm) {
+      let h = Number(hour);
+      const ap = ampm ? ampm.toUpperCase() : null;
+      if (ap === "PM" && h < 12) h += 12;
+      if (ap === "AM" && h === 12) h = 0;
+      return h;
+    }
+
+    // 1. Month-first: "Resets Dec 26 at 13:00" / "Resets December 26, 2026, 1:00 PM" / "Resets Dec 26 at 1 PM"
+    const monthFirst = sectionText.match(
+      /resets?\s+(?:on\s+)?([A-Za-z]{3,9})\.?\s+(\d{1,2})(?:,?\s*(\d{4}))?(?:\s+at|\s*,)?\s+(\d{1,2})(?::(\d{2}))?(?:\s*(AM|PM))?/i
     );
-    if (monthDayTime) {
-      const monthStr = monthDayTime[1];
-      const day = Number(monthDayTime[2]);
-      const year = monthDayTime[3] ? Number(monthDayTime[3]) : now.getFullYear();
-      let hour = Number(monthDayTime[4]);
-      const minute = Number(monthDayTime[5]);
-      const ampm = monthDayTime[6] ? monthDayTime[6].toUpperCase() : null;
-      if (ampm === "PM" && hour < 12) hour += 12;
-      if (ampm === "AM" && hour === 12) hour = 0;
-      const d = new Date(`${monthStr} ${day}, ${year} ${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}:00`);
+    if (monthFirst && MONTHS[monthFirst[1].toLowerCase()] !== undefined) {
+      const m = MONTHS[monthFirst[1].toLowerCase()];
+      const day = Number(monthFirst[2]);
+      const year = monthFirst[3] ? Number(monthFirst[3]) : now.getFullYear();
+      const hour = applyAmPm(monthFirst[4], monthFirst[6]);
+      const minute = monthFirst[5] ? Number(monthFirst[5]) : 0;
+      const d = new Date(year, m, day, hour, minute, 0, 0);
       if (!Number.isNaN(d.getTime())) {
-        // Handle year rollover (e.g. Dec 25 -> Jan 1)
-        if (!monthDayTime[3] && d.getTime() < now.getTime() - 24 * 60 * 60 * 1000) {
+        if (!monthFirst[3] && d.getTime() < now.getTime() - 24 * 60 * 60 * 1000) {
           d.setFullYear(d.getFullYear() + 1);
         }
         return d.toISOString();
       }
     }
 
-    // e.g. "Resets at 14:00" / "Resets at 2:30 PM" / "Resets 14:00"
-    const timeOnly = sectionText.match(/resets?\s+(?:at\s+)?(\d{1,2}):(\d{2})(?:\s*(AM|PM))?/i);
-    if (timeOnly) {
-      let hour = Number(timeOnly[1]);
-      const minute = Number(timeOnly[2]);
-      const ampm = timeOnly[3] ? timeOnly[3].toUpperCase() : null;
-      if (ampm === "PM" && hour < 12) hour += 12;
-      if (ampm === "AM" && hour === 12) hour = 0;
+    // 2. Day-first: "Resets 26 Dec at 13:00" / "Resets 26 December 2026, 1:00 PM"
+    const dayFirst = sectionText.match(
+      /resets?\s+(?:on\s+)?(\d{1,2})\s+([A-Za-z]{3,9})\.?(?:,?\s*(\d{4}))?(?:\s+at|\s*,)?\s+(\d{1,2})(?::(\d{2}))?(?:\s*(AM|PM))?/i
+    );
+    if (dayFirst && MONTHS[dayFirst[2].toLowerCase()] !== undefined) {
+      const day = Number(dayFirst[1]);
+      const m = MONTHS[dayFirst[2].toLowerCase()];
+      const year = dayFirst[3] ? Number(dayFirst[3]) : now.getFullYear();
+      const hour = applyAmPm(dayFirst[4], dayFirst[6]);
+      const minute = dayFirst[5] ? Number(dayFirst[5]) : 0;
+      const d = new Date(year, m, day, hour, minute, 0, 0);
+      if (!Number.isNaN(d.getTime())) {
+        if (!dayFirst[3] && d.getTime() < now.getTime() - 24 * 60 * 60 * 1000) {
+          d.setFullYear(d.getFullYear() + 1);
+        }
+        return d.toISOString();
+      }
+    }
+
+    // 3. Weekday: "Resets Saturday at 13:00" / "Resets Sat, 1:00 PM"
+    const weekday = sectionText.match(
+      /resets?\s+(?:on\s+)?([A-Za-z]{3,9})(?:\s+at|\s*,)?\s+(\d{1,2})(?::(\d{2}))?(?:\s*(AM|PM))?/i
+    );
+    if (weekday && DAYS[weekday[1].toLowerCase()] !== undefined) {
+      const targetDow = DAYS[weekday[1].toLowerCase()];
+      const hour = applyAmPm(weekday[2], weekday[4]);
+      const minute = weekday[3] ? Number(weekday[3]) : 0;
       const d = new Date(now);
+      let delta = (targetDow - now.getDay() + 7) % 7;
+      d.setDate(d.getDate() + delta);
       d.setHours(hour, minute, 0, 0);
       if (d.getTime() <= now.getTime()) {
+        d.setDate(d.getDate() + 7);
+      }
+      return d.toISOString();
+    }
+
+    // 4. Tomorrow or time-only: "Resets tomorrow at 13:00" / "Resets at 14:00" / "Resets at 2 PM"
+    const timeOnly = sectionText.match(
+      /resets?\s+(tomorrow\s+)?(?:at\s+)?(\d{1,2})(?::(\d{2}))?(?:\s*(AM|PM))?/i
+    );
+    if (timeOnly && (timeOnly[3] !== undefined || timeOnly[4] !== undefined)) {
+      const isTomorrow = Boolean(timeOnly[1]);
+      const hour = applyAmPm(timeOnly[2], timeOnly[4]);
+      const minute = timeOnly[3] ? Number(timeOnly[3]) : 0;
+      const d = new Date(now);
+      d.setHours(hour, minute, 0, 0);
+      if (isTomorrow || d.getTime() <= now.getTime()) {
         d.setDate(d.getDate() + 1);
       }
       return d.toISOString();
     }
 
-    // e.g. "Resets in 4h 30m" / "Resets in 2d 5h"
-    const rel = sectionText.match(/resets?\s+in\s+(?:(\d+)\s*d(?:ays?)?)?\s*(?:(\d+)\s*h(?:ours?|rs?)?)?\s*(?:(\d+)\s*m(?:in(?:utes?)?)?)?/i);
+    // 5. Relative: "Resets in 4h 30m" / "Resets in 2d 5h"
+    const rel = sectionText.match(
+      /resets?\s+in\s+(?:(\d+)\s*d(?:ays?)?)?\s*(?:(\d+)\s*h(?:ours?|rs?)?)?\s*(?:(\d+)\s*m(?:in(?:utes?)?)?)?/i
+    );
     if (rel && (rel[1] || rel[2] || rel[3])) {
       const ms =
         (Number(rel[1] || 0) * 86400 +

@@ -36,20 +36,84 @@
     return `${Math.round(fraction * 100)}%`;
   }
 
+  const PROVIDER_ORDER = {
+    gemini: 0,
+    claude: 1,
+    "chatgpt-dot": 2
+  };
+
+  function formatResetShort(iso) {
+    if (!iso) return "";
+    const ts = Date.parse(iso);
+    if (Number.isNaN(ts)) return "";
+    const diffMin = Math.round((ts - Date.now()) / 60000);
+    if (diffMin <= 0) return "resetting";
+    if (diffMin < 60) return `in ${diffMin}m`;
+    const diffHr = Math.floor(diffMin / 60);
+    const remMin = diffMin % 60;
+    if (diffHr < 24) return remMin > 0 ? `in ${diffHr}h ${remMin}m` : `in ${diffHr}h`;
+    const d = new Date(ts);
+    return d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  }
+
+  function formatContainerBadge(containerId) {
+    if (!containerId || containerId === "firefox-default") return "";
+    const m = containerId.match(/^firefox-container-(\d+)$/);
+    return m ? `C${m[1]}` : containerId;
+  }
+
+  function formatAccountTitle(obs) {
+    const cBadge = formatContainerBadge(obs.container_id);
+    const prefix = cBadge ? `[${cBadge}] ` : "";
+
+    if (obs.provider === "gemini") {
+      const acct = `/u/${obs.account_index || 0}`;
+      const label = obs.account_hint ? `${acct} · ${obs.account_hint}` : `Gemini ${acct}`;
+      const full = obs.subscription_tier ? `${label} (${obs.subscription_tier})` : label;
+      return `${prefix}${full}`;
+    }
+
+    if (obs.provider === "chatgpt-dot") {
+      const base = obs.account_hint ? `Dot · ${obs.account_hint}` : "ChatGPT Dot";
+      return `${prefix}${base}`;
+    }
+
+    const base = obs.subscription_tier ? `Claude (${obs.subscription_tier})` : "Claude Free";
+    if (obs.account_hint) {
+      return `${prefix}${base} · ${obs.account_hint}`;
+    }
+    if (typeof obs.account_key === "string" && obs.account_key.startsWith("org:")) {
+      const shortOrg = obs.account_key.slice(4, 12);
+      return `${prefix}${base} · ${shortOrg}`;
+    }
+    return `${prefix}${base}`;
+  }
+
+  function formatWindowLabel(windowId) {
+    if (windowId === "5h") return "5h";
+    if (windowId === "weekly") return "7d";
+    if (windowId === "daily") return "Daily";
+    return windowId;
+  }
+
   function renderObservations(lastObservations) {
     observationsEl.textContent = "";
     const entries = Object.values(lastObservations || {});
     if (entries.length === 0) {
       const empty = document.createElement("p");
       empty.className = "hint";
-      empty.textContent = "No observations yet. Open Gemini or Claude Free.";
+      empty.textContent = "No observations yet. Open Gemini, Claude Free, or ChatGPT Dot.";
       observationsEl.appendChild(empty);
       return;
     }
 
     entries.sort((a, b) => {
-      if (a.provider !== b.provider) return a.provider === "gemini" ? -1 : 1;
-      return (a.account_index || 0) - (b.account_index || 0);
+      const pa = PROVIDER_ORDER[a.provider] !== undefined ? PROVIDER_ORDER[a.provider] : 99;
+      const pb = PROVIDER_ORDER[b.provider] !== undefined ? PROVIDER_ORDER[b.provider] : 99;
+      if (pa !== pb) return pa - pb;
+      const ka = String(a.account_key || a.account_index || "");
+      const kb = String(b.account_key || b.account_index || "");
+      return ka.localeCompare(kb);
     });
 
     for (const obs of entries) {
@@ -61,13 +125,7 @@
 
       const title = document.createElement("span");
       title.className = "obs-title";
-      if (obs.provider === "gemini") {
-        const acct = `/u/${obs.account_index || 0}`;
-        const label = obs.account_hint ? `${acct} · ${obs.account_hint}` : `Gemini ${acct}`;
-        title.textContent = obs.subscription_tier ? `${label} (${obs.subscription_tier})` : label;
-      } else {
-        title.textContent = obs.subscription_tier ? `Claude (${obs.subscription_tier})` : "Claude Free";
-      }
+      title.textContent = formatAccountTitle(obs);
 
       const meta = document.createElement("span");
       meta.className = "obs-meta";
@@ -85,12 +143,33 @@
           const span = document.createElement("span");
           const lbl = document.createElement("span");
           lbl.className = "metric-label";
-          lbl.textContent = w.window === "5h" ? "5h" : "7d";
+          lbl.textContent = formatWindowLabel(w.window);
           span.appendChild(lbl);
-          span.appendChild(document.createTextNode(formatPct(w.used_fraction)));
+
+          if (typeof w.used_fraction === "number" && Number.isFinite(w.used_fraction)) {
+            const pctText = formatPct(w.used_fraction);
+            span.appendChild(
+              document.createTextNode(obs.exhausted ? `${pctText} (resting)` : pctText)
+            );
+          } else if (obs.exhausted) {
+            const resetStr = formatResetShort(w.reset_at);
+            span.appendChild(
+              document.createTextNode(resetStr ? `Resting · ${resetStr}` : "Resting")
+            );
+          } else if (w.reset_at) {
+            const resetStr = formatResetShort(w.reset_at);
+            span.appendChild(document.createTextNode(resetStr ? `Resets ${resetStr}` : "--"));
+          } else {
+            span.appendChild(document.createTextNode("--"));
+          }
           metrics.appendChild(span);
         }
         item.appendChild(metrics);
+      } else if (obs.provider === "chatgpt-dot" && obs.exhausted) {
+        const resting = document.createElement("p");
+        resting.className = "hint";
+        resting.textContent = "Dot is resting (daily limit reached)";
+        item.appendChild(resting);
       } else if (obs.provider === "claude" && obs.stream_miss) {
         const miss = document.createElement("p");
         miss.className = "hint";

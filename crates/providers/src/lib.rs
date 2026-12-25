@@ -1,8 +1,9 @@
 use chrono::{DateTime, Utc};
 use quotum_core::{
-    AppSettings, CompanionHealth, ConnectionState, DashboardSnapshot, Freshness, Precision,
-    ProviderStatus, QuotaObservation, compute_freshness, data_dir, get_or_create_pairing_token,
-    load_companion_store,
+    AccountConfig, AppSettings, CompanionHealth, CompanionStore, ConnectionState,
+    DashboardSnapshot, DotStatus, Freshness, Precision, ProviderStatus, QuotaObservation,
+    compute_freshness, data_dir, get_or_create_pairing_token, load_companion_store,
+    parse_google_auth_index,
 };
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
@@ -138,8 +139,14 @@ struct CodexCredits {
 }
 
 pub fn codex_usage() -> Result<Vec<QuotaObservation>, String> {
-    let codex_home = std::env::var_os("CODEX_HOME")
+    codex_usage_for_dir(None)
+}
+
+pub fn codex_usage_for_dir(custom_dir: Option<&str>) -> Result<Vec<QuotaObservation>, String> {
+    let codex_home = custom_dir
+        .filter(|s| !s.is_empty() && *s != "local-codex")
         .map(PathBuf::from)
+        .or_else(|| std::env::var_os("CODEX_HOME").map(PathBuf::from))
         .unwrap_or_else(|| dirs::home_dir().unwrap_or_default().join(".codex"));
     let auth_path = codex_home.join("auth.json");
     let auth: serde_json::Value = serde_json::from_slice(
@@ -510,104 +517,128 @@ pub fn set_windows_autostart(enabled: bool, exe_path: &Path) -> Result<(), Strin
     }
 }
 
-// ---- Unified Dashboard Snapshot ---------------------------------------------
+// ---- Unified Multi-Account Dashboard Snapshot -------------------------------
+
+fn is_exhausted(rows: &[QuotaObservation]) -> bool {
+    rows.iter()
+        .any(|r| r.remaining_fraction.map(|v| v <= 0.001).unwrap_or(false))
+}
+
+fn collect_dot_status(
+    acct: &AccountConfig,
+    store: &CompanionStore,
+    now: DateTime<Utc>,
+    stale_after_minutes: u64,
+) -> DotStatus {
+    // Match observed Dot record by external_id, email_hint, or default single record
+    let observed = store
+        .dot_observations
+        .values()
+        .find(|rec| {
+            if let Some(ext) = acct.external_id.as_deref()
+                && rec.account_key == ext
+            {
+                return true;
+            }
+            if let (Some(eh), Some(rh)) = (acct.email_hint.as_deref(), rec.account_hint.as_deref())
+                && eh.eq_ignore_ascii_case(rh)
+            {
+                return true;
+            }
+            false
+        })
+        .or_else(|| {
+            if acct.external_id.as_deref() == Some("local-codex") {
+                store.dot_observations.values().next()
+            } else {
+                None
+            }
+        });
+
+    if let Some(rec) = observed {
+        let freshness = compute_freshness(rec.observed_at, now, stale_after_minutes);
+        let reset_active = rec.reset_at.map(|t| t > now).unwrap_or(false);
+        let state = if rec.exhausted && reset_active {
+            ConnectionState::Exhausted
+        } else if rec.remaining_fraction.is_some() {
+            if freshness == Freshness::Stale {
+                ConnectionState::Stale
+            } else {
+                ConnectionState::Connected
+            }
+        } else if rec.reset_at.is_some() {
+            ConnectionState::ResetOnly
+        } else if freshness == Freshness::Stale {
+            ConnectionState::Stale
+        } else {
+            ConnectionState::Connected
+        };
+
+        let detail = if state == ConnectionState::Exhausted {
+            "Dot daily allowance exhausted — waiting for reset".into()
+        } else if state == ConnectionState::ResetOnly {
+            "Observed Dot reset time from chatgpt.com/dots".into()
+        } else if rec.remaining_fraction.is_some() {
+            "Observed from chatgpt.com/dots".into()
+        } else {
+            "Dot available — no active limit notice on chatgpt.com/dots".into()
+        };
+
+        return DotStatus {
+            account_id: acct.id.clone(),
+            state,
+            remaining_fraction: rec.remaining_fraction,
+            reset_at: rec.reset_at,
+            is_manual: false,
+            exhausted: rec.exhausted && reset_active,
+            observed_at: Some(rec.observed_at),
+            source: rec.source.clone(),
+            detail,
+        };
+    }
+
+    if let Some(manual_reset) = acct.dot_manual_reset_at {
+        let reset_active = manual_reset > now;
+        return DotStatus {
+            account_id: acct.id.clone(),
+            state: if reset_active {
+                ConnectionState::ResetOnly
+            } else {
+                ConnectionState::Connected
+            },
+            remaining_fraction: None,
+            reset_at: Some(manual_reset),
+            is_manual: true,
+            exhausted: reset_active,
+            observed_at: None,
+            source: "Manual reset timer".into(),
+            detail: if reset_active {
+                "Manual Dot reset countdown active".into()
+            } else {
+                "Dot reset window elapsed — available again".into()
+            },
+        };
+    }
+
+    DotStatus {
+        account_id: acct.id.clone(),
+        state: ConnectionState::AwaitingFirstObservation,
+        remaining_fraction: None,
+        reset_at: None,
+        is_manual: false,
+        exhausted: false,
+        observed_at: None,
+        source: "Zen companion / manual fallback".into(),
+        detail: "Open chatgpt.com/dots in Zen or set a manual reset time".into(),
+    }
+}
 
 pub fn collect_dashboard_snapshot(settings: &AppSettings) -> DashboardSnapshot {
     let now = Utc::now();
     let mut observations = Vec::new();
     let mut statuses = Vec::new();
+    let mut dot_statuses = Vec::new();
 
-    // 1. ChatGPT Plus / Codex
-    match codex_usage() {
-        Ok(rows) if !rows.is_empty() => {
-            let last = rows.iter().map(|r| r.observed_at).max();
-            statuses.push(ProviderStatus {
-                provider: "chatgpt-codex".into(),
-                account_id: None,
-                label: "ChatGPT — Plus".into(),
-                state: ConnectionState::Connected,
-                detail: "Authenticated via local Codex OAuth".into(),
-                last_observed_at: last,
-                source: "Codex local OAuth / wham/usage".into(),
-            });
-            observations.extend(rows);
-        }
-        Ok(_) => {
-            statuses.push(ProviderStatus {
-                provider: "chatgpt-codex".into(),
-                account_id: None,
-                label: "ChatGPT — Plus".into(),
-                state: ConnectionState::TemporarilyUnavailable,
-                detail: "No rate limit windows returned".into(),
-                last_observed_at: None,
-                source: "Codex local OAuth / wham/usage".into(),
-            });
-        }
-        Err(e) => {
-            let state = if e.contains("expired") || e.contains("not authorized") {
-                ConnectionState::AuthExpired
-            } else if e.contains("could not read Codex authentication") {
-                ConnectionState::Disconnected
-            } else {
-                ConnectionState::TemporarilyUnavailable
-            };
-            statuses.push(ProviderStatus {
-                provider: "chatgpt-codex".into(),
-                account_id: None,
-                label: "ChatGPT — Plus".into(),
-                state,
-                detail: e,
-                last_observed_at: None,
-                source: "Codex local OAuth / wham/usage".into(),
-            });
-        }
-    }
-
-    // 2. Antigravity
-    match antigravity_usage() {
-        Ok(rows) if !rows.is_empty() => {
-            let last = rows.iter().map(|r| r.observed_at).max();
-            statuses.push(ProviderStatus {
-                provider: "antigravity".into(),
-                account_id: None,
-                label: "Antigravity".into(),
-                state: ConnectionState::Connected,
-                detail: "Shared family allowance via agy CLI".into(),
-                last_observed_at: last,
-                source: "agy usage --json".into(),
-            });
-            observations.extend(rows);
-        }
-        Ok(_) => {
-            statuses.push(ProviderStatus {
-                provider: "antigravity".into(),
-                account_id: None,
-                label: "Antigravity".into(),
-                state: ConnectionState::TemporarilyUnavailable,
-                detail: "agy returned no model groups".into(),
-                last_observed_at: None,
-                source: "agy usage --json".into(),
-            });
-        }
-        Err(e) => {
-            let state = if e.contains("could not execute agy") {
-                ConnectionState::Disconnected
-            } else {
-                ConnectionState::TemporarilyUnavailable
-            };
-            statuses.push(ProviderStatus {
-                provider: "antigravity".into(),
-                account_id: None,
-                label: "Antigravity".into(),
-                state,
-                detail: e,
-                last_observed_at: None,
-                source: "agy usage --json".into(),
-            });
-        }
-    }
-
-    // 3. Companion store (Gemini multi-account + Claude Free)
     let store = load_companion_store();
     let (zen_path, zen_profile) = detect_zen_browser();
     let (native_host_registered, native_host_path) = is_native_host_registered();
@@ -617,57 +648,166 @@ pub fn collect_dashboard_snapshot(settings: &AppSettings) -> DashboardSnapshot {
         .map(|t| now.signed_duration_since(t).num_minutes() < 60)
         .unwrap_or(false);
 
-    // Gemini configured accounts
-    for acct in &settings.gemini_accounts {
-        let acct_id = format!("google:u/{}", acct.auth_index);
-        let acct_rows: Vec<QuotaObservation> = store
+    // Sort enabled accounts by provider order
+    let mut enabled_accounts: Vec<&AccountConfig> =
+        settings.accounts.iter().filter(|a| a.enabled).collect();
+    enabled_accounts.sort_by_key(|a| a.order);
+
+    // 1. ChatGPT / Codex accounts (independent per account + optional Dot daily allowance)
+    for acct in enabled_accounts
+        .iter()
+        .filter(|a| a.provider == "chatgpt-codex")
+    {
+        match codex_usage_for_dir(acct.external_id.as_deref()) {
+            Ok(mut rows) if !rows.is_empty() => {
+                let last = rows.iter().map(|r| r.observed_at).max();
+                let tier = rows
+                    .first()
+                    .and_then(|r| r.subscription_tier.clone())
+                    .or_else(|| acct.subscription_tier.clone());
+                let state = if is_exhausted(&rows) {
+                    ConnectionState::Exhausted
+                } else {
+                    ConnectionState::Connected
+                };
+                for r in &mut rows {
+                    r.account_id = Some(acct.id.clone());
+                }
+                statuses.push(ProviderStatus {
+                    provider: "chatgpt-codex".into(),
+                    account_id: Some(acct.id.clone()),
+                    label: acct.label.clone(),
+                    state,
+                    detail: "Authenticated via local Codex OAuth".into(),
+                    last_observed_at: last,
+                    source: "Codex local OAuth / wham/usage".into(),
+                    subscription_tier: tier,
+                    email_hint: acct.email_hint.clone(),
+                    show_email: acct.show_email,
+                    shared_pool_group: acct.shared_pool_group.clone(),
+                });
+                observations.extend(rows);
+            }
+            Ok(_) => {
+                statuses.push(ProviderStatus {
+                    provider: "chatgpt-codex".into(),
+                    account_id: Some(acct.id.clone()),
+                    label: acct.label.clone(),
+                    state: ConnectionState::TemporarilyUnavailable,
+                    detail: "No rate limit windows returned".into(),
+                    last_observed_at: None,
+                    source: "Codex local OAuth / wham/usage".into(),
+                    subscription_tier: acct.subscription_tier.clone(),
+                    email_hint: acct.email_hint.clone(),
+                    show_email: acct.show_email,
+                    shared_pool_group: acct.shared_pool_group.clone(),
+                });
+            }
+            Err(e) => {
+                let state = if e.contains("expired") || e.contains("not authorized") {
+                    ConnectionState::AuthExpired
+                } else if e.contains("could not read Codex authentication") {
+                    ConnectionState::Disconnected
+                } else {
+                    ConnectionState::TemporarilyUnavailable
+                };
+                statuses.push(ProviderStatus {
+                    provider: "chatgpt-codex".into(),
+                    account_id: Some(acct.id.clone()),
+                    label: acct.label.clone(),
+                    state,
+                    detail: e,
+                    last_observed_at: None,
+                    source: "Codex local OAuth / wham/usage".into(),
+                    subscription_tier: acct.subscription_tier.clone(),
+                    email_hint: acct.email_hint.clone(),
+                    show_email: acct.show_email,
+                    shared_pool_group: acct.shared_pool_group.clone(),
+                });
+            }
+        }
+
+        if acct.dot_enabled {
+            dot_statuses.push(collect_dot_status(
+                acct,
+                &store,
+                now,
+                settings.stale_after_minutes,
+            ));
+        }
+    }
+
+    // 2. Gemini accounts (independent per Google account / container)
+    for acct in enabled_accounts.iter().filter(|a| a.provider == "gemini") {
+        let ext = acct
+            .external_id
+            .clone()
+            .unwrap_or_else(|| acct.id.trim_start_matches("gemini:").to_string());
+        let expected_obs_id = format!("google:{ext}");
+        let auth_idx = parse_google_auth_index(&ext);
+
+        let mut acct_rows: Vec<QuotaObservation> = store
             .observations
             .iter()
-            .filter(|o| o.provider == "gemini" && o.account_id.as_deref() == Some(&acct_id))
+            .filter(|o| {
+                o.provider == "gemini"
+                    && (o.account_id.as_deref() == Some(&expected_obs_id)
+                        || auth_idx.is_some_and(|i| {
+                            o.account_id.as_deref() == Some(&format!("google:u/{i}"))
+                        }))
+            })
             .cloned()
-            .map(|o| o.with_freshness(now, settings.stale_after_minutes))
+            .map(|mut o| {
+                o.account_id = Some(acct.id.clone());
+                o.with_freshness(now, settings.stale_after_minutes)
+            })
             .collect();
+
+        let hint = acct_rows
+            .first()
+            .and_then(|r| r.notes.clone())
+            .or_else(|| store.account_hints.get(&ext).cloned())
+            .or_else(|| auth_idx.and_then(|i| store.gemini_account_hints.get(&i).cloned()))
+            .or_else(|| acct.email_hint.clone());
 
         if let Some(last) = acct_rows.iter().map(|r| r.observed_at).max() {
             let freshness = compute_freshness(last, now, settings.stale_after_minutes);
             let state = if freshness == Freshness::Stale {
                 ConnectionState::Stale
+            } else if is_exhausted(&acct_rows) {
+                ConnectionState::Exhausted
             } else {
                 ConnectionState::Connected
             };
-            let hint = store
-                .gemini_account_hints
-                .get(&acct.auth_index)
-                .cloned()
-                .or_else(|| acct.account_hint.clone());
-            let detail = match (state, hint) {
-                (ConnectionState::Stale, Some(h)) => {
-                    format!("{h} — observation stale; open Gemini in Zen to refresh")
-                }
-                (ConnectionState::Stale, None) => {
-                    "Observation stale; open Gemini in Zen to refresh".into()
-                }
-                (_, Some(h)) => format!("{h} — synced via Zen companion"),
-                (_, None) => "Synced via Zen companion".into(),
+            let tier = acct_rows
+                .first()
+                .and_then(|r| r.subscription_tier.clone())
+                .or_else(|| acct.subscription_tier.clone());
+            let detail = match state {
+                ConnectionState::Stale => "Observation stale; open Gemini in Zen to refresh".into(),
+                ConnectionState::Exhausted => "Quota exhausted — waiting for reset".into(),
+                _ => "Synced via Zen companion".into(),
             };
             statuses.push(ProviderStatus {
                 provider: "gemini".into(),
-                account_id: Some(acct_id),
+                account_id: Some(acct.id.clone()),
                 label: acct.label.clone(),
                 state,
                 detail,
                 last_observed_at: Some(last),
                 source: "Zen browser companion".into(),
+                subscription_tier: tier,
+                email_hint: hint,
+                show_email: acct.show_email,
+                shared_pool_group: acct.shared_pool_group.clone(),
             });
-            observations.extend(acct_rows);
+            observations.append(&mut acct_rows);
         } else {
             let (state, detail) = if companion_connected {
+                let u_hint = auth_idx.unwrap_or(0);
                 (
                     ConnectionState::AwaitingFirstObservation,
-                    format!(
-                        "Companion connected — open gemini.google.com/u/{}/usage in Zen",
-                        acct.auth_index
-                    ),
+                    format!("Companion connected — open gemini.google.com/u/{u_hint}/usage in Zen"),
                 )
             } else if native_host_registered {
                 (
@@ -682,81 +822,268 @@ pub fn collect_dashboard_snapshot(settings: &AppSettings) -> DashboardSnapshot {
             };
             statuses.push(ProviderStatus {
                 provider: "gemini".into(),
-                account_id: Some(acct_id),
+                account_id: Some(acct.id.clone()),
                 label: acct.label.clone(),
                 state,
                 detail,
                 last_observed_at: None,
                 source: "Zen browser companion".into(),
+                subscription_tier: acct.subscription_tier.clone(),
+                email_hint: hint,
+                show_email: acct.show_email,
+                shared_pool_group: acct.shared_pool_group.clone(),
             });
         }
     }
 
-    // Claude Free
-    let claude_rows: Vec<QuotaObservation> = store
+    // 3. Antigravity shared family pools (deduplicated by shared_pool_group)
+    let mut seen_agy_pools = std::collections::BTreeSet::new();
+    for acct in enabled_accounts
+        .iter()
+        .filter(|a| a.provider == "antigravity")
+    {
+        let pool_key = acct
+            .shared_pool_group
+            .clone()
+            .unwrap_or_else(|| acct.id.clone());
+        if !seen_agy_pools.insert(pool_key) {
+            // Shared family pool already represented — do not duplicate!
+            continue;
+        }
+        match antigravity_usage() {
+            Ok(mut rows) if !rows.is_empty() => {
+                let last = rows.iter().map(|r| r.observed_at).max();
+                let state = if is_exhausted(&rows) {
+                    ConnectionState::Exhausted
+                } else {
+                    ConnectionState::Connected
+                };
+                for r in &mut rows {
+                    r.account_id = Some(acct.id.clone());
+                }
+                statuses.push(ProviderStatus {
+                    provider: "antigravity".into(),
+                    account_id: Some(acct.id.clone()),
+                    label: acct.label.clone(),
+                    state,
+                    detail: "Shared family allowance via agy CLI".into(),
+                    last_observed_at: last,
+                    source: "agy usage --json".into(),
+                    subscription_tier: acct.subscription_tier.clone(),
+                    email_hint: acct.email_hint.clone(),
+                    show_email: acct.show_email,
+                    shared_pool_group: acct.shared_pool_group.clone(),
+                });
+                observations.extend(rows);
+            }
+            Ok(_) => {
+                statuses.push(ProviderStatus {
+                    provider: "antigravity".into(),
+                    account_id: Some(acct.id.clone()),
+                    label: acct.label.clone(),
+                    state: ConnectionState::TemporarilyUnavailable,
+                    detail: "agy returned no model groups".into(),
+                    last_observed_at: None,
+                    source: "agy usage --json".into(),
+                    subscription_tier: acct.subscription_tier.clone(),
+                    email_hint: acct.email_hint.clone(),
+                    show_email: acct.show_email,
+                    shared_pool_group: acct.shared_pool_group.clone(),
+                });
+            }
+            Err(e) => {
+                let state = if e.contains("could not execute agy") {
+                    ConnectionState::Disconnected
+                } else {
+                    ConnectionState::TemporarilyUnavailable
+                };
+                statuses.push(ProviderStatus {
+                    provider: "antigravity".into(),
+                    account_id: Some(acct.id.clone()),
+                    label: acct.label.clone(),
+                    state,
+                    detail: e,
+                    last_observed_at: None,
+                    source: "agy usage --json".into(),
+                    subscription_tier: acct.subscription_tier.clone(),
+                    email_hint: acct.email_hint.clone(),
+                    show_email: acct.show_email,
+                    shared_pool_group: acct.shared_pool_group.clone(),
+                });
+            }
+        }
+    }
+
+    // 4. Native Claude accounts (multi-account via org_id / Zen containers)
+    let mut distinct_claude_obs_ids: Vec<String> = Vec::new();
+    for o in store
         .observations
         .iter()
         .filter(|o| o.provider == "claude-free")
-        .cloned()
-        .map(|o| o.with_freshness(now, settings.stale_after_minutes))
-        .collect();
-    if let Some(last) = claude_rows.iter().map(|r| r.observed_at).max() {
-        let freshness = compute_freshness(last, now, settings.stale_after_minutes);
-        let state = if freshness == Freshness::Stale {
-            ConnectionState::Stale
-        } else {
-            ConnectionState::Connected
-        };
-        statuses.push(ProviderStatus {
-            provider: "claude-free".into(),
-            account_id: Some("claude:native".into()),
-            label: "Claude — Free".into(),
-            state,
-            detail: if state == ConnectionState::Stale {
-                "Last chat observation is stale; updates on your next normal Claude reply".into()
+    {
+        if let Some(id) = &o.account_id
+            && !distinct_claude_obs_ids.contains(id)
+        {
+            distinct_claude_obs_ids.push(id.clone());
+        }
+    }
+    let mut used_claude_obs_ids = std::collections::BTreeSet::new();
+
+    for acct in enabled_accounts
+        .iter()
+        .filter(|a| a.provider == "claude-free")
+    {
+        // Match by explicit external_id first, or bind to the next unclaimed observed Claude account
+        let matched_obs_id = acct
+            .external_id
+            .as_deref()
+            .and_then(|ext| {
+                let full = if ext.starts_with("claude:") {
+                    ext.to_string()
+                } else {
+                    format!("claude:{ext}")
+                };
+                if distinct_claude_obs_ids.contains(&full) {
+                    Some(full)
+                } else {
+                    None
+                }
+            })
+            .or_else(|| {
+                if acct.external_id.is_none() {
+                    distinct_claude_obs_ids
+                        .iter()
+                        .find(|id| !used_claude_obs_ids.contains(*id))
+                        .cloned()
+                } else {
+                    None
+                }
+            });
+
+        if let Some(obs_id) = matched_obs_id {
+            used_claude_obs_ids.insert(obs_id.clone());
+            let mut acct_rows: Vec<QuotaObservation> = store
+                .observations
+                .iter()
+                .filter(|o| o.provider == "claude-free" && o.account_id.as_deref() == Some(&obs_id))
+                .cloned()
+                .map(|mut o| {
+                    o.account_id = Some(acct.id.clone());
+                    o.with_freshness(now, settings.stale_after_minutes)
+                })
+                .collect();
+
+            if let Some(last) = acct_rows.iter().map(|r| r.observed_at).max() {
+                let freshness = compute_freshness(last, now, settings.stale_after_minutes);
+                let state = if freshness == Freshness::Stale {
+                    ConnectionState::Stale
+                } else if is_exhausted(&acct_rows) {
+                    ConnectionState::Exhausted
+                } else {
+                    ConnectionState::Connected
+                };
+                let key_short = obs_id.trim_start_matches("claude:");
+                let hint = store
+                    .account_hints
+                    .get(key_short)
+                    .cloned()
+                    .or_else(|| acct.email_hint.clone())
+                    .or_else(|| Some(key_short.to_string()));
+                let tier = acct_rows
+                    .first()
+                    .and_then(|r| r.subscription_tier.clone())
+                    .or_else(|| acct.subscription_tier.clone());
+                statuses.push(ProviderStatus {
+                    provider: "claude-free".into(),
+                    account_id: Some(acct.id.clone()),
+                    label: acct.label.clone(),
+                    state,
+                    detail: if state == ConnectionState::Stale {
+                        "Observation stale; updates on next normal Claude reply".into()
+                    } else if state == ConnectionState::Exhausted {
+                        "Allowance exhausted — waiting for reset".into()
+                    } else {
+                        "Observed from Claude chat response metadata".into()
+                    },
+                    last_observed_at: Some(last),
+                    source: "Zen browser companion".into(),
+                    subscription_tier: tier,
+                    email_hint: hint,
+                    show_email: acct.show_email,
+                    shared_pool_group: acct.shared_pool_group.clone(),
+                });
+                observations.append(&mut acct_rows);
+                continue;
+            }
+        }
+
+        // Check per-account stream miss or global awaiting/disconnected
+        let miss_at = acct
+            .external_id
+            .as_deref()
+            .and_then(|ext| {
+                store
+                    .claude_stream_misses
+                    .get(&format!("claude:{ext}"))
+                    .copied()
+            })
+            .or(if store.claude_stream_miss && acct.order == 0 {
+                store.claude_last_stream_miss_at
             } else {
-                "Observed from Claude chat response metadata".into()
-            },
-            last_observed_at: Some(last),
-            source: "Zen browser companion".into(),
-        });
-        observations.extend(claude_rows);
-    } else if store.claude_stream_miss {
-        statuses.push(ProviderStatus {
-            provider: "claude-free".into(),
-            account_id: Some("claude:native".into()),
-            label: "Claude — Free".into(),
-            state: ConnectionState::Unsupported,
-            detail: "Recent Claude chat response did not include quota metadata".into(),
-            last_observed_at: store.claude_last_stream_miss_at,
-            source: "Zen browser companion".into(),
-        });
-    } else if companion_connected {
-        statuses.push(ProviderStatus {
-            provider: "claude-free".into(),
-            account_id: Some("claude:native".into()),
-            label: "Claude — Free".into(),
-            state: ConnectionState::AwaitingFirstObservation,
-            detail: "Companion connected — updates automatically after your next normal Claude chat reply".into(),
-            last_observed_at: None,
-            source: "Zen browser companion".into(),
-        });
-    } else {
-        statuses.push(ProviderStatus {
-            provider: "claude-free".into(),
-            account_id: Some("claude:native".into()),
-            label: "Claude — Free".into(),
-            state: ConnectionState::Disconnected,
-            detail: "Not connected — Free plan reports limits via Zen companion during normal chat"
-                .into(),
-            last_observed_at: None,
-            source: "Zen browser companion".into(),
-        });
+                None
+            });
+
+        if let Some(ts) = miss_at {
+            statuses.push(ProviderStatus {
+                provider: "claude-free".into(),
+                account_id: Some(acct.id.clone()),
+                label: acct.label.clone(),
+                state: ConnectionState::Unsupported,
+                detail: "Recent Claude chat response did not include quota metadata".into(),
+                last_observed_at: Some(ts),
+                source: "Zen browser companion".into(),
+                subscription_tier: acct.subscription_tier.clone(),
+                email_hint: acct.email_hint.clone(),
+                show_email: acct.show_email,
+                shared_pool_group: acct.shared_pool_group.clone(),
+            });
+        } else if companion_connected {
+            statuses.push(ProviderStatus {
+                provider: "claude-free".into(),
+                account_id: Some(acct.id.clone()),
+                label: acct.label.clone(),
+                state: ConnectionState::AwaitingFirstObservation,
+                detail: "Updates automatically after your next normal Claude chat reply (use separate Zen containers for multiple accounts)".into(),
+                last_observed_at: None,
+                source: "Zen browser companion".into(),
+                subscription_tier: acct.subscription_tier.clone(),
+                email_hint: acct.email_hint.clone(),
+                show_email: acct.show_email,
+                shared_pool_group: acct.shared_pool_group.clone(),
+            });
+        } else {
+            statuses.push(ProviderStatus {
+                provider: "claude-free".into(),
+                account_id: Some(acct.id.clone()),
+                label: acct.label.clone(),
+                state: ConnectionState::Disconnected,
+                detail:
+                    "Not connected — Free plan reports limits via Zen companion during normal chat"
+                        .into(),
+                last_observed_at: None,
+                source: "Zen browser companion".into(),
+                subscription_tier: acct.subscription_tier.clone(),
+                email_hint: acct.email_hint.clone(),
+                show_email: acct.show_email,
+                shared_pool_group: acct.shared_pool_group.clone(),
+            });
+        }
     }
 
     DashboardSnapshot {
         observations,
         statuses,
+        dot_statuses,
         refreshed_at: now,
         companion: CompanionHealth {
             zen_detected: zen_path.is_some(),

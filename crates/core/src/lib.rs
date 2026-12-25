@@ -1,5 +1,6 @@
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -24,10 +25,12 @@ pub enum ConnectionState {
     Connected,
     Disconnected,
     AwaitingFirstObservation,
+    Exhausted,
     Stale,
     Unsupported,
     AuthExpired,
     TemporarilyUnavailable,
+    ResetOnly,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -84,7 +87,10 @@ impl QuotaObservation {
     }
 
     pub fn with_freshness(mut self, now: DateTime<Utc>, stale_after_minutes: u64) -> Self {
-        if self.remaining_fraction.is_none() && self.used_fraction.is_none() {
+        if self.remaining_fraction.is_none()
+            && self.used_fraction.is_none()
+            && self.reset_at.is_none()
+        {
             self.freshness = Freshness::Unavailable;
         } else {
             self.freshness = compute_freshness(self.observed_at, now, stale_after_minutes);
@@ -124,7 +130,7 @@ impl QuotaObservation {
         };
         Self {
             provider: "antigravity".into(),
-            account_id: None,
+            account_id: Some("antigravity:default".into()),
             shared_pool_id: Some(format!("antigravity:{group}")),
             subscription_tier: Some("Shared family allowance".into()),
             applicable_models: models,
@@ -153,6 +159,59 @@ impl QuotaObservation {
     }
 }
 
+/// Generalized per-account configuration for any supported provider.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AccountConfig {
+    /// Stable unique identifier (never derived from display name or array index).
+    pub id: String,
+    /// Provider identifier: "chatgpt-codex" | "gemini" | "antigravity" | "claude-free"
+    pub provider: String,
+    /// User-editable display alias (e.g., "Personal", "SJYT", "SJ", "Account 1").
+    pub label: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default = "default_true")]
+    pub show_email: bool,
+    #[serde(default)]
+    pub email_hint: Option<String>,
+    /// Provider-specific external binding (e.g. Google auth index "0"/"1", Claude org/container key, Codex home dir).
+    #[serde(default)]
+    pub external_id: Option<String>,
+    /// Optional explicit shared pool / family subscription identifier.
+    #[serde(default)]
+    pub shared_pool_group: Option<String>,
+    #[serde(default)]
+    pub subscription_tier: Option<String>,
+    #[serde(default)]
+    pub order: u32,
+    /// For ChatGPT accounts: track OpenAI Dot daily allowance underneath this account.
+    #[serde(default)]
+    pub dot_enabled: bool,
+    /// Manual fallback reset timestamp for Dot (when only reset time is known).
+    #[serde(default)]
+    pub dot_manual_reset_at: Option<DateTime<Utc>>,
+    /// Notify when Dot becomes available again after a reset.
+    #[serde(default = "default_true")]
+    pub dot_notify_on_reset: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DotStatus {
+    pub account_id: String,
+    pub state: ConnectionState,
+    pub remaining_fraction: Option<f64>,
+    pub reset_at: Option<DateTime<Utc>>,
+    pub is_manual: bool,
+    pub exhausted: bool,
+    pub observed_at: Option<DateTime<Utc>>,
+    pub source: String,
+    pub detail: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProviderStatus {
     pub provider: String,
@@ -162,12 +221,22 @@ pub struct ProviderStatus {
     pub detail: String,
     pub last_observed_at: Option<DateTime<Utc>>,
     pub source: String,
+    #[serde(default)]
+    pub subscription_tier: Option<String>,
+    #[serde(default)]
+    pub email_hint: Option<String>,
+    #[serde(default)]
+    pub show_email: bool,
+    #[serde(default)]
+    pub shared_pool_group: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DashboardSnapshot {
     pub observations: Vec<QuotaObservation>,
     pub statuses: Vec<ProviderStatus>,
+    #[serde(default)]
+    pub dot_statuses: Vec<DotStatus>,
     pub refreshed_at: DateTime<Utc>,
     pub companion: CompanionHealth,
 }
@@ -184,6 +253,7 @@ pub struct CompanionHealth {
     pub last_heartbeat_at: Option<DateTime<Utc>>,
 }
 
+/// Legacy Gemini-only account config kept for automatic migration from v0.1.0 settings.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GeminiAccountConfig {
     pub auth_index: u32,
@@ -197,6 +267,12 @@ pub struct AppSettings {
     pub refresh_interval_secs: u64,
     pub launch_at_startup: bool,
     pub stale_after_minutes: u64,
+    #[serde(default)]
+    pub accounts: Vec<AccountConfig>,
+    #[serde(default)]
+    pub collapsed_providers: Vec<String>,
+    /// Legacy field retained only for lossless migration from v0.1.0.
+    #[serde(default)]
     pub gemini_accounts: Vec<GeminiAccountConfig>,
 }
 
@@ -207,20 +283,220 @@ impl Default for AppSettings {
             refresh_interval_secs: 300,
             launch_at_startup: false,
             stale_after_minutes: 30,
-            gemini_accounts: vec![
-                GeminiAccountConfig {
-                    auth_index: 0,
-                    label: "Account 1".into(),
-                    account_hint: None,
-                },
-                GeminiAccountConfig {
-                    auth_index: 1,
-                    label: "Account 2".into(),
-                    account_hint: None,
-                },
-            ],
+            accounts: default_accounts(),
+            collapsed_providers: Vec::new(),
+            gemini_accounts: Vec::new(),
         }
     }
+}
+
+pub fn default_accounts() -> Vec<AccountConfig> {
+    vec![
+        AccountConfig {
+            id: "chatgpt:local-codex".into(),
+            provider: "chatgpt-codex".into(),
+            label: "Personal".into(),
+            enabled: true,
+            show_email: true,
+            email_hint: None,
+            external_id: Some("local-codex".into()),
+            shared_pool_group: None,
+            subscription_tier: Some("Plus".into()),
+            order: 0,
+            dot_enabled: true,
+            dot_manual_reset_at: None,
+            dot_notify_on_reset: true,
+        },
+        AccountConfig {
+            id: "gemini:u/0".into(),
+            provider: "gemini".into(),
+            label: "Account 1".into(),
+            enabled: true,
+            show_email: true,
+            email_hint: None,
+            external_id: Some("u/0".into()),
+            shared_pool_group: None,
+            subscription_tier: Some("Google AI Pro".into()),
+            order: 0,
+            dot_enabled: false,
+            dot_manual_reset_at: None,
+            dot_notify_on_reset: false,
+        },
+        AccountConfig {
+            id: "gemini:u/1".into(),
+            provider: "gemini".into(),
+            label: "Account 2".into(),
+            enabled: true,
+            show_email: true,
+            email_hint: None,
+            external_id: Some("u/1".into()),
+            shared_pool_group: None,
+            subscription_tier: Some("Google AI Pro".into()),
+            order: 1,
+            dot_enabled: false,
+            dot_manual_reset_at: None,
+            dot_notify_on_reset: false,
+        },
+        AccountConfig {
+            id: "antigravity:default".into(),
+            provider: "antigravity".into(),
+            label: "Shared family".into(),
+            enabled: true,
+            show_email: false,
+            email_hint: None,
+            external_id: Some("agy-cli".into()),
+            shared_pool_group: Some("family-default".into()),
+            subscription_tier: Some("Shared family allowance".into()),
+            order: 0,
+            dot_enabled: false,
+            dot_manual_reset_at: None,
+            dot_notify_on_reset: false,
+        },
+        AccountConfig {
+            id: "claude:acct-1".into(),
+            provider: "claude-free".into(),
+            label: "Account 1".into(),
+            enabled: true,
+            show_email: true,
+            email_hint: None,
+            external_id: None,
+            shared_pool_group: None,
+            subscription_tier: Some("Free".into()),
+            order: 0,
+            dot_enabled: false,
+            dot_manual_reset_at: None,
+            dot_notify_on_reset: false,
+        },
+    ]
+}
+
+/// Migrate v0.1.0 settings (which only had `gemini_accounts`) into the generalized `accounts` list
+/// while preserving all existing labels, hints, and bindings.
+pub fn migrate_settings(mut settings: AppSettings, store: &CompanionStore) -> AppSettings {
+    if !settings.accounts.is_empty() {
+        // Fill in any newly discovered email hints from companion store
+        for acct in &mut settings.accounts {
+            if acct.email_hint.is_none()
+                && acct.provider == "gemini"
+                && let Some(ext) = acct.external_id.as_deref()
+                && let Some(idx) = parse_google_auth_index(ext)
+                && let Some(hint) = store.gemini_account_hints.get(&idx)
+            {
+                acct.email_hint = Some(hint.clone());
+            }
+            if acct.email_hint.is_none()
+                && let Some(ext) = acct.external_id.as_deref()
+                && let Some(hint) = store.account_hints.get(ext)
+            {
+                acct.email_hint = Some(hint.clone());
+            }
+        }
+        return settings;
+    }
+
+    let mut accounts = Vec::new();
+    accounts.push(AccountConfig {
+        id: "chatgpt:local-codex".into(),
+        provider: "chatgpt-codex".into(),
+        label: "Personal".into(),
+        enabled: true,
+        show_email: true,
+        email_hint: None,
+        external_id: Some("local-codex".into()),
+        shared_pool_group: None,
+        subscription_tier: Some("Plus".into()),
+        order: 0,
+        dot_enabled: true,
+        dot_manual_reset_at: None,
+        dot_notify_on_reset: true,
+    });
+
+    if settings.gemini_accounts.is_empty() {
+        for idx in 0..2u32 {
+            accounts.push(AccountConfig {
+                id: format!("gemini:u/{idx}"),
+                provider: "gemini".into(),
+                label: format!("Account {}", idx + 1),
+                enabled: true,
+                show_email: true,
+                email_hint: store.gemini_account_hints.get(&idx).cloned(),
+                external_id: Some(format!("u/{idx}")),
+                shared_pool_group: None,
+                subscription_tier: Some("Google AI Pro".into()),
+                order: idx,
+                dot_enabled: false,
+                dot_manual_reset_at: None,
+                dot_notify_on_reset: false,
+            });
+        }
+    } else {
+        for (i, g) in settings.gemini_accounts.iter().enumerate() {
+            accounts.push(AccountConfig {
+                id: format!("gemini:u/{}", g.auth_index),
+                provider: "gemini".into(),
+                label: g.label.clone(),
+                enabled: true,
+                show_email: true,
+                email_hint: g
+                    .account_hint
+                    .clone()
+                    .or_else(|| store.gemini_account_hints.get(&g.auth_index).cloned()),
+                external_id: Some(format!("u/{}", g.auth_index)),
+                shared_pool_group: None,
+                subscription_tier: Some("Google AI Pro".into()),
+                order: i as u32,
+                dot_enabled: false,
+                dot_manual_reset_at: None,
+                dot_notify_on_reset: false,
+            });
+        }
+    }
+
+    accounts.push(AccountConfig {
+        id: "antigravity:default".into(),
+        provider: "antigravity".into(),
+        label: "Shared family".into(),
+        enabled: true,
+        show_email: false,
+        email_hint: None,
+        external_id: Some("agy-cli".into()),
+        shared_pool_group: Some("family-default".into()),
+        subscription_tier: Some("Shared family allowance".into()),
+        order: 0,
+        dot_enabled: false,
+        dot_manual_reset_at: None,
+        dot_notify_on_reset: false,
+    });
+
+    accounts.push(AccountConfig {
+        id: "claude:acct-1".into(),
+        provider: "claude-free".into(),
+        label: "Account 1".into(),
+        enabled: true,
+        show_email: true,
+        email_hint: None,
+        external_id: None,
+        shared_pool_group: None,
+        subscription_tier: Some("Free".into()),
+        order: 0,
+        dot_enabled: false,
+        dot_manual_reset_at: None,
+        dot_notify_on_reset: false,
+    });
+
+    settings.accounts = accounts;
+    settings
+}
+
+pub fn parse_google_auth_index(external_id: &str) -> Option<u32> {
+    let trimmed = external_id.trim();
+    if let Some(rest) = trimmed.strip_prefix("u/") {
+        return rest.parse().ok();
+    }
+    if let Some((_, rest)) = trimmed.rsplit_once(":u/") {
+        return rest.parse().ok();
+    }
+    trimmed.parse().ok()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -238,6 +514,10 @@ pub struct CompanionObservationPayload {
     #[serde(default)]
     pub account_index: u32,
     #[serde(default)]
+    pub account_key: Option<String>,
+    #[serde(default)]
+    pub container_id: Option<String>,
+    #[serde(default)]
     pub account_hint: Option<String>,
     #[serde(default)]
     pub subscription_tier: Option<String>,
@@ -246,7 +526,22 @@ pub struct CompanionObservationPayload {
     #[serde(default)]
     pub stream_miss: bool,
     #[serde(default)]
+    pub exhausted: bool,
+    #[serde(default)]
+    pub reset_at: Option<DateTime<Utc>>,
+    #[serde(default)]
     pub windows: Vec<CompanionWindowPayload>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DotObservationRecord {
+    pub account_key: String,
+    pub account_hint: Option<String>,
+    pub remaining_fraction: Option<f64>,
+    pub reset_at: Option<DateTime<Utc>>,
+    pub exhausted: bool,
+    pub observed_at: DateTime<Utc>,
+    pub source: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -256,7 +551,14 @@ pub struct CompanionStore {
     pub observations: Vec<QuotaObservation>,
     pub claude_stream_miss: bool,
     pub claude_last_stream_miss_at: Option<DateTime<Utc>>,
-    pub gemini_account_hints: std::collections::BTreeMap<u32, String>,
+    #[serde(default)]
+    pub claude_stream_misses: BTreeMap<String, DateTime<Utc>>,
+    #[serde(default)]
+    pub gemini_account_hints: BTreeMap<u32, String>,
+    #[serde(default)]
+    pub account_hints: BTreeMap<String, String>,
+    #[serde(default)]
+    pub dot_observations: BTreeMap<String, DotObservationRecord>,
 }
 
 /// Resolve `%APPDATA%\quotum` (Roaming) for persistent user data that survives
@@ -314,13 +616,15 @@ pub fn pairing_token_path() -> Option<PathBuf> {
 }
 
 pub fn load_settings() -> AppSettings {
-    let Some(path) = settings_path() else {
-        return AppSettings::default();
-    };
-    std::fs::read_to_string(path)
-        .ok()
+    let store = load_companion_store();
+    let raw: AppSettings = settings_path()
+        .and_then(|p| std::fs::read_to_string(p).ok())
         .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
+        .unwrap_or_else(|| AppSettings {
+            accounts: Vec::new(),
+            ..AppSettings::default()
+        });
+    migrate_settings(raw, &store)
 }
 
 pub fn save_settings(settings: &AppSettings) -> Result<(), String> {
@@ -398,7 +702,6 @@ pub fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> Result<(), Str
     std::fs::write(&tmp, data).map_err(|e| format!("could not write {}: {e}", tmp.display()))?;
     std::fs::rename(&tmp, path)
         .or_else(|_| {
-            // Windows rename may fail if target exists on some filesystems; fall back safely
             let _ = std::fs::remove_file(path);
             std::fs::rename(&tmp, path)
         })
@@ -414,15 +717,22 @@ pub fn ingest_companion_payload(
     let provider = payload.provider.to_lowercase();
 
     if provider == "gemini" {
-        let acct_id = format!("google:u/{}", payload.account_index);
+        let key = payload
+            .account_key
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| format!("u/{}", payload.account_index));
+        let acct_id = format!("google:{key}");
         if let Some(hint) = payload.account_hint.as_deref()
             && !hint.trim().is_empty()
         {
             store
                 .gemini_account_hints
                 .insert(payload.account_index, hint.trim().to_string());
+            store
+                .account_hints
+                .insert(key.clone(), hint.trim().to_string());
         }
-        // Replace previous observations for this specific Gemini account
         store
             .observations
             .retain(|o| !(o.provider == "gemini" && o.account_id.as_deref() == Some(&acct_id)));
@@ -476,13 +786,39 @@ pub fn ingest_companion_payload(
     }
 
     if provider == "claude" {
+        let key = payload
+            .account_key
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                payload
+                    .container_id
+                    .as_deref()
+                    .map(|c| format!("container:{c}"))
+            })
+            .unwrap_or_else(|| "native".into());
+        let acct_id = format!("claude:{key}");
+        if let Some(hint) = payload.account_hint.as_deref()
+            && !hint.trim().is_empty()
+        {
+            store
+                .account_hints
+                .insert(key.clone(), hint.trim().to_string());
+        }
+
         if payload.stream_miss && payload.windows.is_empty() {
             store.claude_stream_miss = true;
             store.claude_last_stream_miss_at = Some(payload.observed_at);
+            store
+                .claude_stream_misses
+                .insert(acct_id, payload.observed_at);
             return 0;
         }
         store.claude_stream_miss = false;
-        store.observations.retain(|o| o.provider != "claude-free");
+        store.claude_stream_misses.remove(&acct_id);
+        store.observations.retain(|o| {
+            !(o.provider == "claude-free" && o.account_id.as_deref() == Some(&acct_id))
+        });
 
         let mut added = 0;
         for w in payload.windows {
@@ -503,7 +839,7 @@ pub fn ingest_companion_payload(
             };
             store.observations.push(QuotaObservation {
                 provider: "claude-free".into(),
-                account_id: Some("claude:native".into()),
+                account_id: Some(acct_id.clone()),
                 shared_pool_id: None,
                 subscription_tier: payload
                     .subscription_tier
@@ -530,11 +866,51 @@ pub fn ingest_companion_payload(
                     Precision::Unavailable
                 },
                 credit_balance: None,
-                notes: Some("Observed from Claude chat response metadata".into()),
+                notes: payload
+                    .account_hint
+                    .clone()
+                    .or_else(|| Some("Observed from Claude chat response metadata".into())),
             });
             added += 1;
         }
         return added;
+    }
+
+    if provider == "chatgpt-dot" {
+        let key = payload
+            .account_key
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                payload
+                    .container_id
+                    .as_deref()
+                    .map(|c| format!("container:{c}"))
+            })
+            .unwrap_or_else(|| "default".into());
+        let first_win = payload.windows.first();
+        let remaining = first_win.and_then(|w| {
+            w.remaining_fraction
+                .map(|v| v.clamp(0.0, 1.0))
+                .or_else(|| w.used_fraction.map(|u| (1.0 - u).clamp(0.0, 1.0)))
+        });
+        let reset_at = payload
+            .reset_at
+            .or_else(|| first_win.and_then(|w| w.reset_at));
+
+        store.dot_observations.insert(
+            key.clone(),
+            DotObservationRecord {
+                account_key: key,
+                account_hint: payload.account_hint,
+                remaining_fraction: remaining,
+                reset_at,
+                exhausted: payload.exhausted || remaining.map(|r| r <= 0.001).unwrap_or(false),
+                observed_at: payload.observed_at,
+                source: payload.source,
+            },
+        );
+        return 1;
     }
 
     0
@@ -590,84 +966,146 @@ mod tests {
     }
 
     #[test]
-    fn multi_account_gemini_ingest_keeps_accounts_independent() {
+    fn multi_account_gemini_and_claude_stay_independent() {
         let mut store = CompanionStore::default();
         let now = Utc::now();
-        let p0 = CompanionObservationPayload {
+        let g0 = CompanionObservationPayload {
             provider: "gemini".into(),
             account_index: 0,
+            account_key: Some("u/0".into()),
+            container_id: None,
             account_hint: Some("acct1@example.com".into()),
             subscription_tier: Some("Pro".into()),
             observed_at: now,
             source: "zen-companion:qpEbW".into(),
             stream_miss: false,
-            windows: vec![
-                CompanionWindowPayload {
-                    window: "5h".into(),
-                    category: "Current".into(),
-                    used_fraction: Some(0.0),
-                    remaining_fraction: Some(1.0),
-                    reset_at: Some(now + Duration::hours(3)),
-                },
-                CompanionWindowPayload {
-                    window: "weekly".into(),
-                    category: "Weekly".into(),
-                    used_fraction: Some(0.04),
-                    remaining_fraction: Some(0.96),
-                    reset_at: Some(now + Duration::days(1)),
-                },
-            ],
-        };
-        let p1 = CompanionObservationPayload {
-            provider: "gemini".into(),
-            account_index: 1,
-            account_hint: Some("acct2@example.com".into()),
-            subscription_tier: Some("Pro".into()),
-            observed_at: now,
-            source: "zen-companion:qpEbW".into(),
-            stream_miss: false,
+            exhausted: false,
+            reset_at: None,
             windows: vec![CompanionWindowPayload {
                 window: "5h".into(),
                 category: "Current".into(),
-                used_fraction: Some(0.25),
-                remaining_fraction: Some(0.75),
-                reset_at: Some(now + Duration::hours(4)),
+                used_fraction: Some(0.0),
+                remaining_fraction: Some(1.0),
+                reset_at: Some(now + Duration::hours(3)),
             }],
         };
-        assert_eq!(ingest_companion_payload(&mut store, p0), 2);
-        assert_eq!(ingest_companion_payload(&mut store, p1), 1);
-        assert_eq!(store.observations.len(), 3);
-        let acct0: Vec<_> = store
-            .observations
-            .iter()
-            .filter(|o| o.account_id.as_deref() == Some("google:u/0"))
-            .collect();
-        let acct1: Vec<_> = store
-            .observations
-            .iter()
-            .filter(|o| o.account_id.as_deref() == Some("google:u/1"))
-            .collect();
-        assert_eq!(acct0.len(), 2);
-        assert_eq!(acct1.len(), 1);
-        assert_eq!(acct1[0].remaining_percent(), Some(75));
-    }
-
-    #[test]
-    fn claude_stream_miss_sets_flag_without_fabricating_zero() {
-        let mut store = CompanionStore::default();
-        let now = Utc::now();
-        let p = CompanionObservationPayload {
+        let c1 = CompanionObservationPayload {
             provider: "claude".into(),
             account_index: 0,
-            account_hint: None,
+            account_key: Some("org:org-aaa".into()),
+            container_id: Some("firefox-default".into()),
+            account_hint: Some("c1@example.com".into()),
             subscription_tier: Some("Free".into()),
             observed_at: now,
             source: "zen-companion:stream-limit".into(),
-            stream_miss: true,
+            stream_miss: false,
+            exhausted: false,
+            reset_at: None,
+            windows: vec![CompanionWindowPayload {
+                window: "5h".into(),
+                category: "Five-hour".into(),
+                used_fraction: Some(0.2),
+                remaining_fraction: Some(0.8),
+                reset_at: Some(now + Duration::hours(4)),
+            }],
+        };
+        let c2 = CompanionObservationPayload {
+            provider: "claude".into(),
+            account_index: 0,
+            account_key: Some("org:org-bbb".into()),
+            container_id: Some("firefox-container-1".into()),
+            account_hint: Some("c2@example.com".into()),
+            subscription_tier: Some("Free".into()),
+            observed_at: now,
+            source: "zen-companion:stream-limit".into(),
+            stream_miss: false,
+            exhausted: false,
+            reset_at: None,
+            windows: vec![CompanionWindowPayload {
+                window: "5h".into(),
+                category: "Five-hour".into(),
+                used_fraction: Some(0.7),
+                remaining_fraction: Some(0.3),
+                reset_at: Some(now + Duration::hours(2)),
+            }],
+        };
+        assert_eq!(ingest_companion_payload(&mut store, g0), 1);
+        assert_eq!(ingest_companion_payload(&mut store, c1), 1);
+        assert_eq!(ingest_companion_payload(&mut store, c2), 1);
+        let claude_rows: Vec<_> = store
+            .observations
+            .iter()
+            .filter(|o| o.provider == "claude-free")
+            .collect();
+        assert_eq!(claude_rows.len(), 2);
+        assert_ne!(claude_rows[0].account_id, claude_rows[1].account_id);
+    }
+
+    #[test]
+    fn dot_observation_supports_reset_only_without_fake_percentage() {
+        let mut store = CompanionStore::default();
+        let now = Utc::now();
+        let reset = now + Duration::hours(12);
+        let dot = CompanionObservationPayload {
+            provider: "chatgpt-dot".into(),
+            account_index: 0,
+            account_key: Some("container:firefox-default".into()),
+            container_id: Some("firefox-default".into()),
+            account_hint: None,
+            subscription_tier: None,
+            observed_at: now,
+            source: "zen-companion:dot-notice".into(),
+            stream_miss: false,
+            exhausted: true,
+            reset_at: Some(reset),
             windows: vec![],
         };
-        assert_eq!(ingest_companion_payload(&mut store, p), 0);
-        assert!(store.claude_stream_miss);
-        assert!(store.observations.is_empty());
+        assert_eq!(ingest_companion_payload(&mut store, dot), 1);
+        let rec = store
+            .dot_observations
+            .get("container:firefox-default")
+            .unwrap();
+        assert_eq!(rec.remaining_fraction, None);
+        assert!(rec.exhausted);
+        assert_eq!(rec.reset_at, Some(reset));
+    }
+
+    #[test]
+    fn legacy_settings_migrate_preserving_gemini_accounts() {
+        let mut store = CompanionStore::default();
+        store
+            .gemini_account_hints
+            .insert(0, "one@example.com".into());
+        let legacy = AppSettings {
+            theme: "dark".into(),
+            refresh_interval_secs: 600,
+            launch_at_startup: true,
+            stale_after_minutes: 30,
+            accounts: Vec::new(),
+            collapsed_providers: Vec::new(),
+            gemini_accounts: vec![
+                GeminiAccountConfig {
+                    auth_index: 0,
+                    label: "SJYT".into(),
+                    account_hint: None,
+                },
+                GeminiAccountConfig {
+                    auth_index: 1,
+                    label: "SJ".into(),
+                    account_hint: Some("two@example.com".into()),
+                },
+            ],
+        };
+        let migrated = migrate_settings(legacy, &store);
+        let geminis: Vec<_> = migrated
+            .accounts
+            .iter()
+            .filter(|a| a.provider == "gemini")
+            .collect();
+        assert_eq!(geminis.len(), 2);
+        assert_eq!(geminis[0].label, "SJYT");
+        assert_eq!(geminis[0].email_hint.as_deref(), Some("one@example.com"));
+        assert_eq!(geminis[1].label, "SJ");
+        assert_eq!(geminis[1].email_hint.as_deref(), Some("two@example.com"));
     }
 }

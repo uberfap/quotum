@@ -1,7 +1,7 @@
 "use strict";
 
 const NATIVE_HOST_NAME = "com.uberfap.quotum";
-const EXTENSION_VERSION = "0.2.0";
+const EXTENSION_VERSION = "0.3.1";
 const STORAGE_KEY_TOKEN = "pairing_token";
 const STORAGE_KEY_OBSERVATIONS = "last_observations";
 const RECONNECT_ALARM = "quotum-reconnect";
@@ -260,32 +260,62 @@ function connectNativeHost() {
   sendHello();
 }
 
-function normalizeObservation(raw) {
+function normalizeObservation(raw, sender) {
   if (!raw || typeof raw !== "object") return null;
-  if (raw.provider !== "gemini" && raw.provider !== "claude") return null;
+  if (raw.provider !== "gemini" && raw.provider !== "claude" && raw.provider !== "chatgpt-dot") {
+    return null;
+  }
+
+  const containerId =
+    sender && sender.tab && typeof sender.tab.cookieStoreId === "string" && sender.tab.cookieStoreId.trim()
+      ? sender.tab.cookieStoreId.trim()
+      : "firefox-default";
 
   const accountIndex =
     typeof raw.account_index === "number" && Number.isFinite(raw.account_index) && raw.account_index >= 0
       ? Math.floor(raw.account_index)
       : 0;
 
+  let accountKey = null;
+  if (raw.provider === "gemini") {
+    accountKey =
+      containerId !== "firefox-default"
+        ? `${containerId}:u/${accountIndex}`
+        : `u/${accountIndex}`;
+  } else if (typeof raw.account_key === "string" && raw.account_key.trim()) {
+    accountKey = raw.account_key.trim();
+  } else {
+    accountKey = `container:${containerId}`;
+  }
+
   const windows = Array.isArray(raw.windows)
     ? raw.windows
         .filter((w) => w && typeof w === "object" && typeof w.window === "string")
         .map((w) => {
-          const used =
-            typeof w.used_fraction === "number" && Number.isFinite(w.used_fraction)
-              ? Math.max(0, Math.min(1, w.used_fraction))
-              : 0;
-          const remaining =
-            typeof w.remaining_fraction === "number" && Number.isFinite(w.remaining_fraction)
-              ? Math.max(0, Math.min(1, w.remaining_fraction))
-              : Math.max(0, Math.min(1, 1 - used));
+          const hasUsed = typeof w.used_fraction === "number" && Number.isFinite(w.used_fraction);
+          const hasRemaining =
+            typeof w.remaining_fraction === "number" && Number.isFinite(w.remaining_fraction);
+
+          let used = null;
+          let remaining = null;
+          if (hasUsed) {
+            used = Math.round(Math.max(0, Math.min(1, w.used_fraction)) * 1e6) / 1e6;
+            remaining = hasRemaining
+              ? Math.round(Math.max(0, Math.min(1, w.remaining_fraction)) * 1e6) / 1e6
+              : Math.round(Math.max(0, Math.min(1, 1 - used)) * 1e6) / 1e6;
+          } else if (hasRemaining) {
+            remaining = Math.round(Math.max(0, Math.min(1, w.remaining_fraction)) * 1e6) / 1e6;
+            used = Math.round(Math.max(0, Math.min(1, 1 - remaining)) * 1e6) / 1e6;
+          } else if (raw.provider !== "chatgpt-dot") {
+            used = 0;
+            remaining = 1;
+          }
+
           return {
             window: w.window,
             category: typeof w.category === "string" ? w.category : w.window,
-            used_fraction: Math.round(used * 1e6) / 1e6,
-            remaining_fraction: Math.round(remaining * 1e6) / 1e6,
+            used_fraction: used,
+            remaining_fraction: remaining,
             reset_at: typeof w.reset_at === "string" ? w.reset_at : null
           };
         })
@@ -296,6 +326,8 @@ function normalizeObservation(raw) {
     pairing_token: state.pairingToken || null,
     provider: raw.provider,
     account_index: accountIndex,
+    account_key: accountKey,
+    container_id: containerId,
     account_hint: typeof raw.account_hint === "string" && raw.account_hint.trim() ? raw.account_hint.trim() : null,
     subscription_tier:
       typeof raw.subscription_tier === "string" && raw.subscription_tier.trim()
@@ -310,14 +342,18 @@ function normalizeObservation(raw) {
     base.stream_miss = Boolean(raw.stream_miss);
   }
 
+  if (raw.provider === "chatgpt-dot" || typeof raw.exhausted === "boolean") {
+    base.exhausted = Boolean(raw.exhausted);
+  }
+
   return base;
 }
 
-function handleObservation(raw) {
-  const obs = normalizeObservation(raw);
+function handleObservation(raw, sender) {
+  const obs = normalizeObservation(raw, sender);
   if (!obs) return;
 
-  const key = `${obs.provider}:${obs.account_index}`;
+  const key = `${obs.provider}:${obs.account_key || obs.account_index}`;
   const storedSummary = Object.assign({}, obs);
   delete storedSummary.pairing_token;
   state.lastObservations[key] = storedSummary;
@@ -336,7 +372,7 @@ function handleObservation(raw) {
   }
 
   state.pendingObservations.set(key, obs);
-  if (state.pendingObservations.size > 16) {
+  if (state.pendingObservations.size > 32) {
     const oldestKey = state.pendingObservations.keys().next().value;
     state.pendingObservations.delete(oldestKey);
   }
@@ -346,11 +382,11 @@ function handleObservation(raw) {
   }
 }
 
-browser.runtime.onMessage.addListener((message) => {
+browser.runtime.onMessage.addListener((message, sender) => {
   if (!message || typeof message !== "object") return undefined;
 
   if (message.type === "observation") {
-    handleObservation(message);
+    handleObservation(message, sender);
     return Promise.resolve({ ok: true });
   }
 
