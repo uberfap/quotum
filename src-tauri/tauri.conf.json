@@ -19,6 +19,7 @@
         "decorations": false,
         "resizable": true,
         "alwaysOnTop": false,
+        "transparent": false,
         "fullscreen": false
       }
     ],
