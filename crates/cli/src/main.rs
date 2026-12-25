@@ -165,8 +165,9 @@ fn main() {
 }
 
 fn doctor(settings: &quotum_core::AppSettings) {
-    match std::process::Command::new("agy").arg("--help").output() {
-        Ok(o) if o.status.success() => println!("agy: available"),
+    let agy_exe = quotum_providers::resolve_agy_exe();
+    match std::process::Command::new(&agy_exe).arg("--help").output() {
+        Ok(o) if o.status.success() => println!("agy: available ({})", agy_exe.display()),
         Ok(o) => println!("agy: returned {}", o.status),
         Err(e) => println!("agy: unavailable ({e})"),
     }

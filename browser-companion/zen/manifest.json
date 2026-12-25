@@ -29,6 +29,10 @@
     "default_popup": "popup.html",
     "default_area": "navbar"
   },
+  "options_ui": {
+    "page": "popup.html",
+    "open_in_tab": true
+  },
   "content_scripts": [
     {
       "matches": ["https://gemini.google.com/*"],

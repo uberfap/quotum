@@ -118,15 +118,15 @@
   function collectQuotaRows(node, out, depth) {
     if (!Array.isArray(node) || depth > 8) return;
 
-    // Row format: [[mode, action, ?], unit, percentUsed, [resetEpochSec, nanos], remaining, limit]
+    // Row format: [[mode, action, ?], unit, percentUsed (may be null when 0%), [resetEpochSec, nanos], remaining, limit]
     if (
       node.length >= 4 &&
       Array.isArray(node[0]) &&
       node[0].length >= 2 &&
       typeof node[0][0] === "number" &&
       typeof node[0][1] === "number" &&
-      typeof node[1] === "number" &&
-      typeof node[2] === "number"
+      (node[1] === null || typeof node[1] === "number") &&
+      (node[2] === null || typeof node[2] === "number")
     ) {
       out.push(node);
       return;
@@ -158,8 +158,8 @@
       const action = row[0][1];
       if (action !== 2) continue; // Compute usage meter only
 
-      const unit = row[1];
-      const percentUsed = row[2];
+      const unit = nodeUnit(row[1]);
+      const percentUsed = row[2] === null ? 0 : Number(row[2]);
       if (!Number.isFinite(percentUsed)) continue;
 
       const { epochMs, iso } = parseResetTimestamp(row[3]);
@@ -235,13 +235,75 @@
     return [];
   }
 
+  function nodeUnit(v) {
+    return typeof v === "number" && Number.isFinite(v) ? v : null;
+  }
+
+  function parseGraphqlUsageResponse(text) {
+    if (typeof text !== "string" || (!text.includes("GXU_FIVE_HOURLY") && !text.includes("GXU_WEEKLY"))) {
+      return [];
+    }
+    let parsed;
+    try {
+      parsed = JSON.parse(text.replace(/^\)\]\}'\s*/, ""));
+    } catch (_) {
+      return [];
+    }
+    const byWindow = new Map();
+    function walk(obj, depth) {
+      if (!obj || typeof obj !== "object" || depth > 12) return;
+      if (Array.isArray(obj)) {
+        for (const item of obj) walk(item, depth + 1);
+        return;
+      }
+      const pool = obj.budgetPoolType || obj.budget_pool_type || obj.poolType || obj.type;
+      if (pool === "GXU_FIVE_HOURLY" || pool === "GXU_WEEKLY") {
+        const pctRaw = obj.percentageUsed ?? obj.pctUsed ?? obj.pct_used ?? obj.percentUsed ?? 0;
+        const pct = Number(pctRaw);
+        const resetRaw =
+          obj.windowRefreshesAt ||
+          obj.window_refreshes_at ||
+          (obj.gxu && (obj.gxu.windowRefreshesAt || obj.gxu.window_refreshes_at)) ||
+          null;
+        let iso = null;
+        if (typeof resetRaw === "string") {
+          const d = new Date(resetRaw);
+          if (!Number.isNaN(d.getTime())) iso = d.toISOString();
+        } else if (typeof resetRaw === "number" && resetRaw > 0) {
+          const d = new Date(resetRaw > 1e12 ? resetRaw : resetRaw * 1000);
+          if (!Number.isNaN(d.getTime())) iso = d.toISOString();
+        } else if (resetRaw && typeof resetRaw === "object" && typeof resetRaw.seconds === "number") {
+          const d = new Date(resetRaw.seconds * 1000);
+          if (!Number.isNaN(d.getTime())) iso = d.toISOString();
+        }
+        if (Number.isFinite(pct)) {
+          const windowId = pool === "GXU_WEEKLY" ? "weekly" : "5h";
+          const used = round6(clamp(pct / 100, 0, 1));
+          byWindow.set(windowId, {
+            window: windowId,
+            category: windowId === "weekly" ? "Weekly" : "Current",
+            used_fraction: used,
+            remaining_fraction: round6(clamp(1 - used, 0, 1)),
+            reset_at: iso
+          });
+        }
+      }
+      for (const k of Object.keys(obj)) walk(obj[k], depth + 1);
+    }
+    walk(parsed, 0);
+    const out = [];
+    if (byWindow.has("5h")) out.push(byWindow.get("5h"));
+    if (byWindow.has("weekly")) out.push(byWindow.get("weekly"));
+    return out;
+  }
+
   function parseUsagePageDom() {
     if (!isUsagePage()) return [];
     const text = document.body ? document.body.innerText || "" : "";
     if (!text) return [];
 
     const windows = [];
-    const shortMatch = text.match(/(?:5[\s-]?hour|current|session)[^\d%]{0,40}(\d{1,3}(?:\.\d+)?)\s*%/i);
+    const shortMatch = text.match(/(?:5[\s-]?hour|current|session)[^\d%]{0,80}(\d{1,3}(?:\.\d+)?)\s*%/i);
     if (shortMatch) {
       const pct = Number(shortMatch[1]);
       if (Number.isFinite(pct) && pct >= 0 && pct <= 100) {
@@ -256,7 +318,7 @@
       }
     }
 
-    const weeklyMatch = text.match(/(?:weekly|7[\s-]?day|week)[^\d%]{0,40}(\d{1,3}(?:\.\d+)?)\s*%/i);
+    const weeklyMatch = text.match(/(?:weekly|7[\s-]?day|week)[^\d%]{0,80}(\d{1,3}(?:\.\d+)?)\s*%/i);
     if (weeklyMatch) {
       const pct = Number(weeklyMatch[1]);
       if (Number.isFinite(pct) && pct >= 0 && pct <= 100) {
@@ -287,7 +349,7 @@
         reqCounter += 100000;
         const params = new URLSearchParams();
         params.set("rpcids", "qpEbW");
-        params.set("source-path", location.pathname || "/");
+        params.set("source-path", location.pathname.replace(/^\/u\/\d+/, "") || "/app");
         if (bl) params.set("bl", bl);
         if (fsid) params.set("f.sid", fsid);
         params.set("hl", document.documentElement.lang || "en");
@@ -359,6 +421,7 @@
     const isBatchQpEbW =
       urlStr.includes("/batchexecute") &&
       (urlStr.includes("qpEbW") || bodyStr.includes("qpEbW"));
+    const isGraphqlUsage = urlStr.includes("executeQuery") || urlStr.includes("UsagePageQuery");
     const isStreamGenerate = urlStr.includes("StreamGenerate");
 
     const promise = origFetch.apply(this, arguments);
@@ -374,6 +437,21 @@
               const windows = parseBatchExecuteResponse(text);
               if (windows.length > 0) {
                 emitObservation(windows, "zen-companion:qpEbW");
+              }
+            });
+        })
+        .catch(() => {});
+    } else if (isGraphqlUsage) {
+      promise
+        .then((res) => {
+          if (!res || !res.ok) return;
+          return res
+            .clone()
+            .text()
+            .then((text) => {
+              const windows = parseGraphqlUsageResponse(text);
+              if (windows.length > 0) {
+                emitObservation(windows, "zen-companion:UsagePageQuery");
               }
             });
         })

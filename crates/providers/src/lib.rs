@@ -49,11 +49,28 @@ struct AgYBucket {
     reset_time: Option<String>,
 }
 
+pub fn resolve_agy_exe() -> PathBuf {
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        let candidate = PathBuf::from(local).join("agy").join("bin").join("agy.exe");
+        if candidate.exists() {
+            return candidate;
+        }
+    }
+    if let Some(home) = dirs::home_dir() {
+        let candidate = home.join(".local").join("bin").join("agy.exe");
+        if candidate.exists() {
+            return candidate;
+        }
+    }
+    PathBuf::from("agy")
+}
+
 pub fn antigravity_usage() -> Result<Vec<QuotaObservation>, String> {
-    let output = hidden_command("agy")
+    let agy_exe = resolve_agy_exe();
+    let output = hidden_command(&agy_exe.to_string_lossy())
         .args(["usage", "--json"])
         .output()
-        .map_err(|e| format!("could not execute agy: {e}"))?;
+        .map_err(|e| format!("could not execute agy ({}): {e}", agy_exe.display()))?;
     if !output.status.success() {
         return Err(format!("agy exited with {}", output.status));
     }
