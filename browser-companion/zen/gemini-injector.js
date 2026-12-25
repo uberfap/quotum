@@ -297,15 +297,93 @@
     return out;
   }
 
+  function parseResetText(sectionText) {
+    if (!sectionText) return null;
+    const now = new Date();
+
+    // e.g. "Resets December 26 at 13:00" / "Resets Dec 26, 2026 at 1:00 PM" / "Resets Dec 26, 13:00"
+    const monthDayTime = sectionText.match(
+      /resets?\s+(?:on\s+)?([A-Za-z]{3,9})\s+(\d{1,2})(?:,?\s*(\d{4}))?(?:\s+at|\s*,)?\s+(\d{1,2}):(\d{2})(?:\s*(AM|PM))?/i
+    );
+    if (monthDayTime) {
+      const monthStr = monthDayTime[1];
+      const day = Number(monthDayTime[2]);
+      const year = monthDayTime[3] ? Number(monthDayTime[3]) : now.getFullYear();
+      let hour = Number(monthDayTime[4]);
+      const minute = Number(monthDayTime[5]);
+      const ampm = monthDayTime[6] ? monthDayTime[6].toUpperCase() : null;
+      if (ampm === "PM" && hour < 12) hour += 12;
+      if (ampm === "AM" && hour === 12) hour = 0;
+      const d = new Date(`${monthStr} ${day}, ${year} ${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}:00`);
+      if (!Number.isNaN(d.getTime())) {
+        // Handle year rollover (e.g. Dec 25 -> Jan 1)
+        if (!monthDayTime[3] && d.getTime() < now.getTime() - 24 * 60 * 60 * 1000) {
+          d.setFullYear(d.getFullYear() + 1);
+        }
+        return d.toISOString();
+      }
+    }
+
+    // e.g. "Resets at 14:00" / "Resets at 2:30 PM" / "Resets 14:00"
+    const timeOnly = sectionText.match(/resets?\s+(?:at\s+)?(\d{1,2}):(\d{2})(?:\s*(AM|PM))?/i);
+    if (timeOnly) {
+      let hour = Number(timeOnly[1]);
+      const minute = Number(timeOnly[2]);
+      const ampm = timeOnly[3] ? timeOnly[3].toUpperCase() : null;
+      if (ampm === "PM" && hour < 12) hour += 12;
+      if (ampm === "AM" && hour === 12) hour = 0;
+      const d = new Date(now);
+      d.setHours(hour, minute, 0, 0);
+      if (d.getTime() <= now.getTime()) {
+        d.setDate(d.getDate() + 1);
+      }
+      return d.toISOString();
+    }
+
+    // e.g. "Resets in 4h 30m" / "Resets in 2d 5h"
+    const rel = sectionText.match(/resets?\s+in\s+(?:(\d+)\s*d(?:ays?)?)?\s*(?:(\d+)\s*h(?:ours?|rs?)?)?\s*(?:(\d+)\s*m(?:in(?:utes?)?)?)?/i);
+    if (rel && (rel[1] || rel[2] || rel[3])) {
+      const ms =
+        (Number(rel[1] || 0) * 86400 +
+          Number(rel[2] || 0) * 3600 +
+          Number(rel[3] || 0) * 60) *
+        1000;
+      if (ms > 0) return new Date(now.getTime() + ms).toISOString();
+    }
+
+    return null;
+  }
+
   function parseUsagePageDom() {
     if (!isUsagePage()) return [];
     const text = document.body ? document.body.innerText || "" : "";
     if (!text) return [];
 
     const windows = [];
-    const shortMatch = text.match(/(?:5[\s-]?hour|current|session)[^\d%]{0,80}(\d{1,3}(?:\.\d+)?)\s*%/i);
-    if (shortMatch) {
-      const pct = Number(shortMatch[1]);
+    const lower = text.toLowerCase();
+
+    // Locate Current / 5-hour and Weekly anchors in rendered text so sections don't bleed into each other
+    const currentIdx = lower.search(/(?:current\s+usage|5[\s-]?hour|current\s+limit|current\b)/);
+    const weeklyIdx = lower.search(/(?:weekly\s+usage|weekly\s+limit|7[\s-]?day|weekly\b)/);
+
+    function extractSection(startIdx, endIdx) {
+      if (startIdx < 0) return "";
+      const end = endIdx > startIdx ? endIdx : Math.min(text.length, startIdx + 320);
+      return text.slice(startIdx, Math.min(end, startIdx + 320));
+    }
+
+    const currentSlice =
+      currentIdx >= 0
+        ? extractSection(currentIdx, weeklyIdx > currentIdx ? weeklyIdx : -1)
+        : "";
+    const weeklySlice =
+      weeklyIdx >= 0
+        ? extractSection(weeklyIdx, currentIdx > weeklyIdx ? currentIdx : -1)
+        : "";
+
+    const shortPctMatch = currentSlice.match(/(\d{1,3}(?:\.\d+)?)\s*%/);
+    if (shortPctMatch) {
+      const pct = Number(shortPctMatch[1]);
       if (Number.isFinite(pct) && pct >= 0 && pct <= 100) {
         const used = round6(clamp(pct / 100, 0, 1));
         windows.push({
@@ -313,14 +391,14 @@
           category: "Current",
           used_fraction: used,
           remaining_fraction: round6(clamp(1 - used, 0, 1)),
-          reset_at: null
+          reset_at: parseResetText(currentSlice)
         });
       }
     }
 
-    const weeklyMatch = text.match(/(?:weekly|7[\s-]?day|week)[^\d%]{0,80}(\d{1,3}(?:\.\d+)?)\s*%/i);
-    if (weeklyMatch) {
-      const pct = Number(weeklyMatch[1]);
+    const weeklyPctMatch = weeklySlice.match(/(\d{1,3}(?:\.\d+)?)\s*%/);
+    if (weeklyPctMatch) {
+      const pct = Number(weeklyPctMatch[1]);
       if (Number.isFinite(pct) && pct >= 0 && pct <= 100) {
         const used = round6(clamp(pct / 100, 0, 1));
         windows.push({
@@ -328,7 +406,7 @@
           category: "Weekly",
           used_fraction: used,
           remaining_fraction: round6(clamp(1 - used, 0, 1)),
-          reset_at: null
+          reset_at: parseResetText(weeklySlice)
         });
       }
     }

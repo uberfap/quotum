@@ -432,14 +432,31 @@ pub fn install_native_host(host_exe: &Path) -> Result<PathBuf, String> {
     Ok(manifest_path)
 }
 
-/// Find the `quotum-host.exe` executable adjacent to the running binary or in workspace target.
+/// Check if the native messaging host is registered and return its target executable path.
+pub fn native_host_target_exe() -> Option<PathBuf> {
+    let (registered, manifest_path) = is_native_host_registered();
+    if !registered {
+        return None;
+    }
+    let text = std::fs::read_to_string(manifest_path?).ok()?;
+    let json: serde_json::Value = serde_json::from_str(&text).ok()?;
+    json.get("path")?.as_str().map(PathBuf::from)
+}
+
+/// Find the `quotum-host.exe` executable adjacent to the running binary or in resources.
 pub fn resolve_native_host_exe() -> Option<PathBuf> {
     if let Ok(exe) = std::env::current_exe()
         && let Some(dir) = exe.parent()
     {
-        let candidate = dir.join("quotum-host.exe");
-        if candidate.exists() {
-            return Some(candidate);
+        for candidate in [
+            dir.join("host").join("quotum-host.exe"),
+            dir.join("resources").join("host").join("quotum-host.exe"),
+            dir.join("resources").join("quotum-host.exe"),
+            dir.join("quotum-host.exe"),
+        ] {
+            if candidate.exists() {
+                return Some(candidate);
+            }
         }
     }
     None
@@ -469,7 +486,7 @@ pub fn set_windows_autostart(enabled: bool, exe_path: &Path) -> Result<(), Strin
     {
         let key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
         if enabled {
-            let value = format!("\"{}\"", exe_path.to_string_lossy());
+            let value = format!("\"{}\" --minimized", exe_path.to_string_lossy());
             let status = hidden_command("reg")
                 .args([
                     "add", key, "/v", "quotum", "/t", "REG_SZ", "/d", &value, "/f",

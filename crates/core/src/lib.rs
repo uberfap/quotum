@@ -259,8 +259,15 @@ pub struct CompanionStore {
     pub gemini_account_hints: std::collections::BTreeMap<u32, String>,
 }
 
-/// Resolve `%LOCALAPPDATA%\quotum` (or platform equivalent) for local-only storage.
+/// Resolve `%APPDATA%\quotum` (Roaming) for persistent user data that survives
+/// per-user installer upgrades/uninstalls in `%LOCALAPPDATA%`.
+/// Automatically migrates legacy `%LOCALAPPDATA%\quotum\*.json` files on first access.
 pub fn data_dir() -> Option<PathBuf> {
+    if let Some(roaming) = std::env::var_os("APPDATA") {
+        let dir = PathBuf::from(roaming).join("quotum");
+        migrate_legacy_localappdata(&dir);
+        return Some(dir);
+    }
     if let Some(local) = std::env::var_os("LOCALAPPDATA") {
         return Some(PathBuf::from(local).join("quotum"));
     }
@@ -268,6 +275,30 @@ pub fn data_dir() -> Option<PathBuf> {
         return Some(PathBuf::from(home).join(".local/share/quotum"));
     }
     None
+}
+
+fn migrate_legacy_localappdata(target: &Path) {
+    let Some(local) = std::env::var_os("LOCALAPPDATA") else {
+        return;
+    };
+    let legacy = PathBuf::from(local).join("quotum");
+    if legacy == target || !legacy.exists() {
+        return;
+    }
+    let files = [
+        "settings.json",
+        "window.json",
+        "companion-observations.json",
+        "companion-auth.json",
+    ];
+    for name in files {
+        let src = legacy.join(name);
+        let dst = target.join(name);
+        if src.exists() && !dst.exists() {
+            let _ = std::fs::create_dir_all(target);
+            let _ = std::fs::copy(&src, &dst);
+        }
+    }
 }
 
 pub fn settings_path() -> Option<PathBuf> {

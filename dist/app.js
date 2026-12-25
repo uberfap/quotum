@@ -367,12 +367,13 @@
           <div class="quota-grid">${renderQuotaCell(five)}${renderQuotaCell(weekly)}</div>
         </div>`;
       } else {
+        const showConnect = st?.state !== "awaiting_first_observation";
         html += `<div class="subrow">
           <div class="connect-row">
             <div class="connect-info">
               <div class="connect-status" title="${esc(st?.detail || "")}">${esc(st?.detail || "Not connected")}</div>
             </div>
-            <button class="btn" data-connect="claude" data-account="0">Connect</button>
+            ${showConnect ? `<button class="btn" data-connect="claude" data-account="0">Connect</button>` : ""}
           </div>
         </div>`;
       }

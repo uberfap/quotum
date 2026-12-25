@@ -4,8 +4,8 @@ use quotum_core::{
 };
 use quotum_providers::{
     collect_dashboard_snapshot, detect_zen_browser, install_native_host as register_native_host,
-    is_native_host_registered, is_windows_autostart_enabled, resolve_native_host_exe,
-    set_windows_autostart,
+    is_native_host_registered, is_windows_autostart_enabled, native_host_target_exe,
+    resolve_native_host_exe, set_windows_autostart,
 };
 use serde::Serialize;
 use std::path::PathBuf;
@@ -19,6 +19,12 @@ fn window_state_path() -> Option<PathBuf> {
 
 fn find_companion_dir() -> PathBuf {
     if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let bundled = dir.join("resources").join("browser-companion").join("zen");
+            if bundled.exists() {
+                return bundled;
+            }
+        }
         for ancestor in exe.ancestors() {
             let candidate = ancestor.join("browser-companion").join("zen");
             if candidate.exists() {
@@ -312,7 +318,16 @@ fn persist_window_geometry(window: &tauri::Window) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let start_minimized = std::env::args().any(|a| a == "--minimized");
+
     tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.unminimize();
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+        }))
         .invoke_handler(tauri::generate_handler![
             get_snapshot,
             get_settings,
@@ -322,11 +337,14 @@ pub fn run() {
             open_companion_folder,
             open_main_window
         ])
-        .setup(|app| {
-            // Auto-register native messaging host if quotum-host.exe is present
+        .setup(move |app| {
+            // Auto-register or update native messaging host to point to this executable's host binary
             if let Some(host_exe) = find_host_exe() {
-                let (registered, _) = is_native_host_registered();
-                if !registered {
+                let needs_register = match native_host_target_exe() {
+                    Some(current) => current != host_exe || !current.exists(),
+                    None => true,
+                };
+                if needs_register {
                     let _ = register_native_host(&host_exe);
                 }
             }
@@ -334,6 +352,10 @@ pub fn run() {
 
             if let Some(window) = app.get_webview_window("main") {
                 restore_window_geometry(&window);
+                if !start_minimized {
+                    let _ = window.show();
+                    let _ = window.set_focus();
+                }
             }
 
             let open_item = MenuItem::with_id(app, "open", "Open quotum", true, None::<&str>)?;

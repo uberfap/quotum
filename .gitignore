@@ -1,2 +1,4 @@
 /target
 /node_modules
+/src-tauri/resources/quotum-host.exe
+/browser-companion/dist/*.xpi

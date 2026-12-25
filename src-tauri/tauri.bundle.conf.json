@@ -1,0 +1,9 @@
+{
+  "bundle": {
+    "resources": {
+      "resources/quotum-host.exe": "host/quotum-host.exe",
+      "../browser-companion/zen": "browser-companion/zen",
+      "../browser-companion/dist/quotum-companion-0.2.0.xpi": "browser-companion/quotum-companion-0.2.0.xpi"
+    }
+  }
+}
