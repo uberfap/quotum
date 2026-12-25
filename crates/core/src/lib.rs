@@ -37,6 +37,24 @@ pub struct QuotaObservation {
 }
 
 impl QuotaObservation {
+    pub fn countdown(&self, now: chrono::DateTime<Utc>) -> Option<String> {
+        let reset = self.reset_at?;
+        if reset <= now {
+            return Some("refresh window elapsed".into());
+        }
+        let duration = reset.signed_duration_since(now);
+        let days = duration.num_days();
+        let hours = duration.num_hours() - days * 24;
+        let minutes = duration.num_minutes() - duration.num_hours() * 60;
+        Some(if days > 0 {
+            format!("{days}d {hours}h {minutes}m")
+        } else {
+            format!("{hours}h {minutes}m")
+        })
+    }
+}
+
+impl QuotaObservation {
     pub fn antigravity_group(
         group: String,
         bucket: &str,
@@ -67,5 +85,31 @@ impl QuotaObservation {
                 Precision::Unavailable
             },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn countdown_reports_elapsed_windows() {
+        let now = Utc::now();
+        let mut observation = QuotaObservation::antigravity_group(
+            "test".into(),
+            "bucket",
+            Some("5h".into()),
+            Some(0.5),
+            Some(now - chrono::Duration::minutes(1)),
+            vec![],
+            now,
+        );
+        assert_eq!(
+            observation.countdown(now).as_deref(),
+            Some("refresh window elapsed")
+        );
+        observation.reset_at =
+            Some(now + chrono::Duration::hours(2) + chrono::Duration::minutes(5));
+        assert_eq!(observation.countdown(now).as_deref(), Some("2h 5m"));
     }
 }

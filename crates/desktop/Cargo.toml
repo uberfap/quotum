@@ -1,0 +1,18 @@
+[package]
+name = "quotum-desktop"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "quotum-desktop"
+path = "src/main.rs"
+
+[dependencies]
+quotum-core = { path = "../core" }
+quotum-providers = { path = "../providers" }
+eframe = "0.33"
+egui = "0.33"
+tray-icon = "0.21"
+winit = "0.30"
+chrono.workspace = true

@@ -117,4 +117,15 @@ mod tests {
         );
         assert_eq!(observations[0].remaining_fraction, Some(0.75));
     }
+
+    #[test]
+    fn malformed_json_is_rejected() {
+        assert!(parse_antigravity_json(br#"{"status":"SUCCESS","command":"broken"}"#).is_err());
+    }
+
+    #[test]
+    fn unsuccessful_status_is_rejected() {
+        let fixture = br#"{"status":"FAILED","command":{"data":{"groups":[]}}}"#;
+        assert!(parse_antigravity_json(fixture).is_err());
+    }
 }
