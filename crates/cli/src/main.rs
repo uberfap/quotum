@@ -1,5 +1,5 @@
 use clap::{Parser, Subcommand};
-use quotum_providers::antigravity_usage;
+use quotum_providers::{antigravity_usage, codex_usage};
 
 #[derive(Parser)]
 #[command(
@@ -25,6 +25,52 @@ enum Commands {
 fn main() {
     let cli = Cli::parse();
     match cli.command {
+        Commands::Status { json } => {
+            let mut rows = match antigravity_usage() {
+                Ok(rows) => rows,
+                Err(e) => {
+                    eprintln!("quotum: Antigravity: {e}");
+                    Vec::new()
+                }
+            };
+            match codex_usage() {
+                Ok(mut codex) => rows.append(&mut codex),
+                Err(e) => eprintln!("quotum: ChatGPT/Codex: {e}"),
+            }
+            if json {
+                println!("{}", serde_json::to_string_pretty(&rows).unwrap());
+            } else {
+                for row in rows {
+                    let provider = &row.provider;
+                    let remaining = row
+                        .remaining_fraction
+                        .map(|v| format!("{:.0}%", v * 100.0))
+                        .unwrap_or_else(|| "unavailable".into());
+                    println!(
+                        "{provider} / {} / {}: {remaining}",
+                        row.category,
+                        row.window.as_deref().unwrap_or("window unavailable")
+                    );
+                }
+            }
+        }
+        Commands::Refresh => {
+            let antigravity = antigravity_usage();
+            let codex = codex_usage();
+            let mut count = 0;
+            if let Ok(rows) = antigravity {
+                count += rows.len();
+            } else {
+                eprintln!("quotum: Antigravity refresh failed");
+            }
+            if let Ok(rows) = codex {
+                count += rows.len();
+            } else {
+                eprintln!("quotum: ChatGPT/Codex refresh failed");
+            }
+            println!("refreshed {count} quota observations");
+        }
+        /*
         Commands::Status { json } => match antigravity_usage() {
             Ok(rows) => {
                 if json {
@@ -53,13 +99,7 @@ fn main() {
                 std::process::exit(1);
             }
         },
-        Commands::Refresh => match antigravity_usage() {
-            Ok(rows) => println!("refreshed {} Antigravity quota observations", rows.len()),
-            Err(e) => {
-                eprintln!("quotum: {e}");
-                std::process::exit(1);
-            }
-        },
+        */
         Commands::Doctor => doctor(),
         Commands::Accounts => println!("Account management is not yet configured."),
     }
@@ -71,7 +111,10 @@ fn doctor() {
         Ok(o) => println!("agy: returned {}", o.status),
         Err(e) => println!("agy: unavailable ({e})"),
     }
-    println!("Codex CLI: not detected on PATH");
+    match codex_usage() {
+        Ok(rows) => println!("Codex: authenticated; {} quota observations", rows.len()),
+        Err(e) => println!("Codex: unavailable ({e})"),
+    }
     println!("Gemini web/mobile: not connected");
     println!("Claude Free: not connected");
 }

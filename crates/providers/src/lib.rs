@@ -1,6 +1,7 @@
 use chrono::{DateTime, Utc};
 use quotum_core::QuotaObservation;
 use serde::Deserialize;
+use std::path::PathBuf;
 use std::process::Command;
 
 #[derive(Debug, Deserialize)]
@@ -73,6 +74,127 @@ fn parse_antigravity_json(input: &[u8]) -> Result<Vec<QuotaObservation>, String>
         }
     }
     Ok(observations)
+}
+
+#[derive(Debug, Deserialize)]
+struct CodexUsage {
+    plan_type: Option<String>,
+    rate_limit: Option<CodexRateLimit>,
+}
+#[derive(Debug, Deserialize)]
+struct CodexRateLimit {
+    primary_window: Option<CodexWindow>,
+    secondary_window: Option<CodexWindow>,
+}
+#[derive(Debug, Deserialize)]
+struct CodexWindow {
+    used_percent: Option<f64>,
+    reset_at: Option<i64>,
+}
+
+pub fn codex_usage() -> Result<Vec<QuotaObservation>, String> {
+    let codex_home = std::env::var_os("CODEX_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| dirs::home_dir().unwrap_or_default().join(".codex"));
+    let auth_path = codex_home.join("auth.json");
+    let auth: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(auth_path)
+            .map_err(|e| format!("could not read Codex authentication: {e}"))?,
+    )
+    .map_err(|e| format!("invalid Codex authentication JSON: {e}"))?;
+    let tokens = auth
+        .get("tokens")
+        .ok_or("Codex authentication has no tokens")?;
+    let access_token = tokens
+        .get("access_token")
+        .and_then(|v| v.as_str())
+        .filter(|v| !v.is_empty())
+        .ok_or("Codex authentication has no access token")?;
+    let account_id = tokens
+        .get("account_id")
+        .and_then(|v| v.as_str())
+        .filter(|v| !v.is_empty());
+    let mut request = reqwest::blocking::Client::new()
+        .get("https://chatgpt.com/backend-api/wham/usage")
+        .bearer_auth(access_token);
+    if let Some(account_id) = account_id {
+        request = request.header("ChatGPT-Account-Id", account_id);
+    }
+    let response = request
+        .send()
+        .map_err(|e| format!("Codex usage request failed: {e}"))?;
+    if response.status() == reqwest::StatusCode::UNAUTHORIZED
+        || response.status() == reqwest::StatusCode::FORBIDDEN
+    {
+        return Err("Codex authentication expired or is not authorized".into());
+    }
+    if !response.status().is_success() {
+        return Err(format!(
+            "Codex usage endpoint returned {}",
+            response.status()
+        ));
+    }
+    let usage: CodexUsage = response
+        .json()
+        .map_err(|e| format!("invalid Codex usage response: {e}"))?;
+    let observed_at = Utc::now();
+    let mut output = Vec::new();
+    if let Some(limits) = usage.rate_limit {
+        if let Some(window) = limits.primary_window {
+            output.push(codex_observation(
+                "Five-hour",
+                "5h",
+                window,
+                usage.plan_type.as_deref(),
+                observed_at,
+            ));
+        }
+        if let Some(window) = limits.secondary_window {
+            output.push(codex_observation(
+                "Weekly",
+                "weekly",
+                window,
+                usage.plan_type.as_deref(),
+                observed_at,
+            ));
+        }
+    }
+    Ok(output)
+}
+
+fn codex_observation(
+    category: &str,
+    window: &str,
+    limit: CodexWindow,
+    tier: Option<&str>,
+    observed_at: chrono::DateTime<Utc>,
+) -> QuotaObservation {
+    let used = limit.used_percent.map(|v| (v / 100.0).clamp(0.0, 1.0));
+    let remaining = used.map(|v| 1.0 - v);
+    let reset_at = limit
+        .reset_at
+        .and_then(|timestamp| chrono::DateTime::from_timestamp(timestamp, 0));
+    QuotaObservation {
+        provider: "chatgpt-codex".into(),
+        account_id: None,
+        shared_pool_id: Some("chatgpt-codex:shared".into()),
+        subscription_tier: tier.map(str::to_string),
+        applicable_models: vec!["Codex".into()],
+        category: category.into(),
+        window: Some(window.into()),
+        used_fraction: used,
+        remaining_fraction: remaining,
+        reset_at,
+        replenishment: None,
+        observed_at,
+        source: "Codex local OAuth / wham/usage".into(),
+        freshness: quotum_core::Freshness::Fresh,
+        reset_precision: if reset_at.is_some() {
+            quotum_core::Precision::Exact
+        } else {
+            quotum_core::Precision::Unavailable
+        },
+    }
 }
 
 fn parse_models(description: Option<&str>) -> Vec<String> {

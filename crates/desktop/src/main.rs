@@ -83,13 +83,20 @@ impl App {
         refreshing: Arc<Mutex<bool>>,
     ) {
         *refreshing.lock().unwrap() = true;
-        match quotum_providers::antigravity_usage() {
-            Ok(rows) => {
-                *observations.lock().unwrap() = rows;
-                *error.lock().unwrap() = None;
-            }
-            Err(e) => *error.lock().unwrap() = Some(e),
+        let mut combined = Vec::new();
+        let mut errors = Vec::new();
+        if let Ok(rows) = quotum_providers::antigravity_usage() {
+            combined.extend(rows);
+        } else {
+            errors.push("Antigravity unavailable");
         }
+        if let Ok(rows) = quotum_providers::codex_usage() {
+            combined.extend(rows);
+        } else {
+            errors.push("ChatGPT/Codex unavailable");
+        }
+        *observations.lock().unwrap() = combined;
+        *error.lock().unwrap() = (!errors.is_empty()).then(|| errors.join("; "));
         *refreshing.lock().unwrap() = false;
     }
 }
@@ -245,6 +252,15 @@ fn antigravity_rows(
     output
 }
 
+fn codex_rows(rows: &[QuotaObservation]) -> (Option<&QuotaObservation>, Option<&QuotaObservation>) {
+    (
+        rows.iter()
+            .find(|r| r.provider == "chatgpt-codex" && r.window.as_deref() == Some("5h")),
+        rows.iter()
+            .find(|r| r.provider == "chatgpt-codex" && r.window.as_deref() == Some("weekly")),
+    )
+}
+
 impl eframe::App for App {
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         apply_theme(ctx, self.theme);
@@ -314,12 +330,29 @@ impl eframe::App for App {
                     }
                 }
                 ui.separator();
-                for (mark, name) in [
-                    ("C", "ChatGPT"),
-                    ("G", "Gemini"),
-                    ("G", "Gemini"),
-                    ("C", "Claude"),
-                ] {
+                let (codex_five, codex_weekly) = codex_rows(&rows);
+                if codex_five.is_some() || codex_weekly.is_some() {
+                    ui.horizontal(|ui| {
+                        provider_mark(ui, "C");
+                        ui.label(RichText::new("ChatGPT").strong());
+                    });
+                    ui.columns(2, |columns| {
+                        quota_bar(&mut columns[0], "5 hour", codex_five, Utc::now());
+                        quota_bar(&mut columns[1], "Weekly", codex_weekly, Utc::now());
+                    });
+                    ui.add_space(8.0);
+                }
+                let disconnected = if codex_five.is_none() && codex_weekly.is_none() {
+                    vec![
+                        ("C", "ChatGPT"),
+                        ("G", "Gemini"),
+                        ("G", "Gemini"),
+                        ("C", "Claude"),
+                    ]
+                } else {
+                    vec![("G", "Gemini"), ("G", "Gemini"), ("C", "Claude")]
+                };
+                for (mark, name) in disconnected {
                     ui.horizontal(|ui| {
                         provider_mark(ui, mark);
                         ui.label(name);
@@ -349,9 +382,11 @@ impl eframe::App for App {
 }
 
 fn main() -> eframe::Result<()> {
-    let observations = Arc::new(Mutex::new(
-        quotum_providers::antigravity_usage().unwrap_or_default(),
-    ));
+    let mut observations = quotum_providers::antigravity_usage().unwrap_or_default();
+    if let Ok(rows) = quotum_providers::codex_usage() {
+        observations.extend(rows);
+    }
+    let observations = Arc::new(Mutex::new(observations));
     let last_error = Arc::new(Mutex::new(None));
     let refreshing = Arc::new(Mutex::new(false));
     let (show_tx, show_rx) = mpsc::channel();

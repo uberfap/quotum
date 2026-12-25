@@ -5,7 +5,7 @@ This matrix distinguishes verified behavior from implementation status. It conta
 | Provider | Verified local capability | Integration status |
 |---|---|---|
 | Antigravity | `agy usage --json` is installed and authenticated in this environment. Provider JSON exposes shared model groups, remaining fractions, 5-hour/weekly buckets and reset timestamps. | Working CLI and desktop provider |
-| ChatGPT Plus / Codex | Codex is installed as a Microsoft Store/AppX application and has WindowsApps command runners. A conventional `codex` executable is not on `PATH`; the desktop's internal command protocol has not yet been authorized or mapped to a supported usage interface. | Not connected |
+| ChatGPT Plus / Codex | Local `~/.codex/auth.json` OAuth credentials successfully accessed `https://chatgpt.com/backend-api/wham/usage` in this environment. Plus/plan, five-hour and weekly/reset fields are decoded; no credential values are emitted. | Working CLI and desktop provider |
 | Gemini web/mobile | Public reference implementations document `BardFrontendService.CheckGeminiQuota`/`qpEbW` usage RPCs. An authenticated Firefox/Google browser flow has not been authorized or tested here. | Not connected |
 | Claude Free | The current Claude Monitor reference explains that Free usage may be derived from authenticated chat replies when the usage endpoint is empty. No authorized Firefox companion or reply-derived test has been performed here. | Not connected |
 
