@@ -1,0 +1,14 @@
+{
+  "manifest_version": 2,
+  "name": "quotum companion",
+  "version": "0.1.0",
+  "browser_specific_settings": {
+    "gecko": { "id": "quotum-companion@uberfap" }
+  },
+  "permissions": ["nativeMessaging", "https://gemini.google.com/*", "https://claude.ai/*"],
+  "background": { "scripts": ["background.js"] },
+  "content_scripts": [
+    { "matches": ["https://claude.ai/*"], "js": ["claude-observer.js"], "run_at": "document_idle" },
+    { "matches": ["https://gemini.google.com/*"], "js": ["gemini-observer.js"], "run_at": "document_idle" }
+  ]
+}

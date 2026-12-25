@@ -1,0 +1,30 @@
+{
+  "name": "quotum",
+  "version": "1.0.0",
+  "description": "lowercase quotum is a Windows-first, local-only AI subscription usage monitor.",
+  "main": "index.js",
+  "directories": {
+    "doc": "docs"
+  },
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/uberfap/quotum.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "bugs": {
+    "url": "https://github.com/uberfap/quotum/issues"
+  },
+  "homepage": "https://github.com/uberfap/quotum#readme",
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.13.1"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2.13.0"
+  }
+}

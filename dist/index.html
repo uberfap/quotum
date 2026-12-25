@@ -1,0 +1,35 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+:root{color-scheme:light dark;--bg:#f7f7f5;--fg:#171717;--muted:#777;--line:#dededb;--track:#e6e6e2;--ok:#4d7258;--warn:#a87930;--bad:#b84d4d}
+@media(prefers-color-scheme:dark){:root{--bg:#171717;--fg:#f2f2ef;--muted:#999;--line:#343434;--track:#303030}}
+*{box-sizing:border-box} body{margin:0;background:var(--bg);color:var(--fg);font:12px/1.35 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif} 
+.titlebar{height:44px;display:flex;align-items:center;padding:0 12px;border-bottom:1px solid var(--line);user-select:none}.titlebar .title{font-weight:650;font-size:14px}.titlebar .spacer{flex:1}.titlebar button{width:28px;height:28px;border:0;background:none;color:var(--fg);border-radius:6px}.titlebar button:hover{background:var(--track)}
+main{padding:12px 14px;overflow:hidden}.provider{margin-bottom:14px}.provider-head{display:flex;align-items:center;gap:8px;margin-bottom:8px}.mark{width:26px;height:26px;border:1px solid var(--line);border-radius:7px;display:grid;place-items:center;font-size:10px}.provider-name{font-weight:650}.account{color:var(--muted);font-size:11px}.group-name{font-size:11px;font-weight:650;margin:8px 0 4px}.quotas{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px}.quotas>*{min-width:0}.quota-label{color:var(--muted);font-size:10px}.remaining{font-size:20px;font-weight:650;margin:2px 0}.remaining-label{font-size:8px;color:var(--muted);text-transform:uppercase;letter-spacing:.04em}.track{height:3px;background:var(--track);border-radius:3px;overflow:hidden;margin:5px 0}.fill{height:100%;background:var(--fg)}.fill.warn{background:var(--warn)}.fill.bad{background:var(--bad)}.reset{font-size:10px;color:var(--muted)}hr{border:0;border-top:1px solid var(--line);margin:10px 0}.connection{display:flex;align-items:center;gap:8px;padding:7px 0}.connection .name{flex:1}.connection button{border:1px solid var(--line);background:transparent;color:var(--fg);border-radius:6px;padding:5px 9px;font-size:11px}.notice{color:var(--muted);font-size:10px;margin-top:8px}
+</style>
+</head>
+<body>
+<div class="titlebar" data-tauri-drag-region><div class="title" data-tauri-drag-region>quotum</div><div class="spacer" data-tauri-drag-region></div><button id="refresh" title="Refresh">↻</button><button id="theme" title="Theme">◐</button><button id="minimize" title="Minimize">—</button><button id="close" title="Close">×</button></div>
+<main>
+<section id="content"></section>
+<hr>
+<div class="connection"><span class="mark">G</span><span class="name">Gemini Account 1</span><button data-connect="gemini">Connect</button></div>
+<div class="connection"><span class="mark">G</span><span class="name">Gemini Account 2</span><button data-connect="gemini">Connect</button></div>
+<div class="connection"><span class="mark">C</span><span class="name">Claude Free</span><button data-connect="claude">Connect</button></div>
+<div class="notice" id="notice"></div>
+</main>
+<script>
+const invoke=(cmd,args={})=>window.__TAURI_INTERNALS__.invoke(cmd,args);
+const pct=v=>v==null?'Unavailable':`${Math.round(v*100)}%`;
+const countdown=r=>r?(()=>{let d=new Date(r)-new Date();if(d<=0)return 'Reset due';let m=Math.floor(d/60000),h=Math.floor(m/60),day=Math.floor(h/24);return day?`${day}d ${h%24}h`:h?`${h}h ${m%60}m`:`${m}m`})(): 'Reset unavailable';
+function bar(row){const v=row&&row.remaining_fraction;if(v==null)return `<div class="quota-label">Unavailable</div><div class="remaining">—</div><div class="remaining-label">remaining capacity</div><div class="track"><div class="fill" style="width:0"></div></div><div class="reset">Unavailable</div>`;let p=Math.round(v*100),c=p<=10?'bad':p<=30?'warn':'';return `<div class="quota-label">${row.window==='5h'?'5 hour':'Weekly'}</div><div class="remaining">${p}%</div><div class="remaining-label">remaining capacity</div><div class="track"><div class="fill ${c}" style="width:${p}%"></div></div><div class="reset">${countdown(row.reset_at)}</div>`}
+function provider(mark,name,account,groups){return `<section class="provider"><div class="provider-head"><span class="mark">${mark}</span><div><div class="provider-name">${name}</div><div class="account">${account}</div></div></div>${groups.map(g=>`<div class="group-name">${g.name}</div><div class="quotas">${bar(g.five)}${bar(g.weekly)}</div>`).join('')}</section>`}
+async function refresh(){try{const rows=await invoke('status');let ant=new Map(),codex=rows.filter(r=>r.provider==='chatgpt-codex');for(const r of rows.filter(r=>r.provider==='antigravity')){let id=r.shared_pool_id||'Antigravity';if(!ant.has(id))ant.set(id,{name:id.replace('antigravity:',''),five:null,weekly:null});let g=ant.get(id);if(r.window==='5h')g.five=r;if(r.window==='weekly')g.weekly=r}let html='';for(const g of ant.values())html+=provider('A','Antigravity','Shared family allowance',[{name:g.name,five:g.five,weekly:g.weekly}]);if(codex.length)html+=provider('C','ChatGPT','Codex Plus',[{name:'Shared allowance',five:codex.find(r=>r.window==='5h'),weekly:codex.find(r=>r.window==='weekly')}]);document.getElementById('content').innerHTML=html||'<div class="notice">No verified observations available.</div>'}catch(e){document.getElementById('notice').textContent=String(e)}}refresh();document.getElementById('refresh').onclick=refresh;
+document.getElementById('minimize').onclick=()=>invoke('minimize');document.getElementById('close').onclick=()=>invoke('close');
+document.querySelectorAll('[data-connect]').forEach(b=>b.onclick=async()=>{b.disabled=true;document.getElementById('notice').textContent=await invoke('connect',{provider:b.dataset.connect})});
+</script>
+</body>
+</html>
