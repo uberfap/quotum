@@ -1,10 +1,17 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use chrono::{Local, Utc};
+use chrono::{DateTime, Local, Utc};
 use eframe::egui;
-use egui::{Color32, ProgressBar, RichText};
-use quotum_core::{Freshness, QuotaObservation};
+use egui::{Color32, Context, CornerRadius, Rect, RichText, Sense, Vec2};
+use quotum_core::QuotaObservation;
 use std::sync::{Arc, Mutex, mpsc};
+
+#[derive(Clone, Copy, PartialEq)]
+enum Theme {
+    System,
+    Light,
+    Dark,
+}
 
 fn icon() -> tray_icon::Icon {
     let mut rgba = vec![0u8; 16 * 16 * 4];
@@ -13,7 +20,7 @@ fn icon() -> tray_icon::Icon {
         let y = i / 16;
         let active = (3..=12).contains(&x) && (3..=12).contains(&y);
         *pixel = if active {
-            [48, 86, 135, 255]
+            [42, 42, 42, 255]
         } else {
             [0, 0, 0, 0]
         };
@@ -35,7 +42,7 @@ fn start_tray(show_tx: mpsc::Sender<()>) -> Result<(), String> {
     menu.append(&quit).map_err(|e| e.to_string())?;
     let _tray = tray_icon::TrayIconBuilder::new()
         .with_menu(Box::new(menu))
-        .with_tooltip("lowercase quotum")
+        .with_tooltip("quotum")
         .with_icon(icon())
         .build()
         .map_err(|e| e.to_string())?;
@@ -52,7 +59,7 @@ fn start_tray(show_tx: mpsc::Sender<()>) -> Result<(), String> {
                         elwt.exit();
                     }
                 }
-                while let Ok(_event) = TrayIconEvent::receiver().try_recv() {
+                while TrayIconEvent::receiver().try_recv().is_ok() {
                     let _ = show_tx.send(());
                 }
             }
@@ -65,7 +72,8 @@ struct App {
     show_rx: mpsc::Receiver<()>,
     last_error: Arc<Mutex<Option<String>>>,
     refreshing: Arc<Mutex<bool>>,
-    last_refresh: chrono::DateTime<Utc>,
+    last_refresh: DateTime<Utc>,
+    theme: Theme,
 }
 
 impl App {
@@ -76,110 +84,267 @@ impl App {
     ) {
         *refreshing.lock().unwrap() = true;
         match quotum_providers::antigravity_usage() {
-            Ok(rows) => *observations.lock().unwrap() = rows,
+            Ok(rows) => {
+                *observations.lock().unwrap() = rows;
+                *error.lock().unwrap() = None;
+            }
             Err(e) => *error.lock().unwrap() = Some(e),
         }
         *refreshing.lock().unwrap() = false;
     }
 }
 
+fn apply_theme(ctx: &Context, theme: Theme) {
+    let dark = match theme {
+        Theme::Dark => true,
+        Theme::Light => false,
+        Theme::System => ctx.system_theme() == Some(egui::Theme::Dark),
+    };
+    ctx.set_visuals(if dark {
+        egui::Visuals::dark()
+    } else {
+        egui::Visuals::light()
+    });
+}
+
+fn icon_button(ui: &mut egui::Ui, label: &str, size: f32) -> bool {
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
+    let painter = ui.painter();
+    painter.rect_filled(
+        rect,
+        CornerRadius::same(7),
+        if response.hovered() {
+            ui.visuals().widgets.hovered.bg_fill
+        } else {
+            Color32::TRANSPARENT
+        },
+    );
+    painter.text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        label,
+        egui::FontId::proportional(14.0),
+        ui.visuals().text_color(),
+    );
+    response.clicked()
+}
+
+fn text_button(ui: &mut egui::Ui, label: &str, width: f32) -> bool {
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 24.0), Sense::click());
+    ui.painter().rect_filled(
+        rect,
+        CornerRadius::same(6),
+        if response.hovered() {
+            ui.visuals().widgets.hovered.bg_fill
+        } else {
+            ui.visuals().widgets.inactive.bg_fill
+        },
+    );
+    ui.painter().text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        label,
+        egui::FontId::proportional(11.0),
+        ui.visuals().text_color(),
+    );
+    response.clicked()
+}
+
+fn provider_mark(ui: &mut egui::Ui, text: &str) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(30.0), Sense::hover());
+    ui.painter().rect_filled(
+        rect,
+        CornerRadius::same(8),
+        ui.visuals().widgets.inactive.bg_fill,
+    );
+    ui.painter().text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        text,
+        egui::FontId::proportional(12.0),
+        ui.visuals().text_color(),
+    );
+}
+
+fn quota_bar(ui: &mut egui::Ui, title: &str, row: Option<&QuotaObservation>, now: DateTime<Utc>) {
+    let remaining = row.and_then(|r| r.remaining_fraction);
+    let reset = row.and_then(|r| r.reset_at);
+    ui.vertical(|ui| {
+        ui.label(
+            RichText::new(title)
+                .size(11.0)
+                .color(ui.visuals().weak_text_color()),
+        );
+        if let Some(value) = remaining {
+            let percent = (value * 100.0).round() as i32;
+            ui.label(RichText::new(format!("{percent}%")).size(28.0).strong());
+            let (rect, _) =
+                ui.allocate_exact_size(Vec2::new(ui.available_width(), 5.0), Sense::hover());
+            ui.painter().rect_filled(
+                rect,
+                CornerRadius::same(3),
+                ui.visuals().widgets.inactive.bg_fill,
+            );
+            let status = if percent <= 10 {
+                Color32::from_rgb(210, 70, 70)
+            } else if percent <= 30 {
+                Color32::from_rgb(210, 155, 55)
+            } else {
+                ui.visuals().text_color()
+            };
+            ui.painter().rect_filled(
+                Rect::from_min_size(
+                    rect.min,
+                    Vec2::new(rect.width() * (value as f32).clamp(0.0, 1.0), rect.height()),
+                )
+                .expand(0.0),
+                CornerRadius::same(3),
+                status,
+            );
+        } else {
+            ui.label(RichText::new("Unavailable").size(20.0));
+        }
+        if let Some(reset) = reset {
+            let countdown = row
+                .and_then(|r| r.countdown(now))
+                .unwrap_or_else(|| "Reset unavailable".into());
+            let response = ui.label(RichText::new(countdown).size(11.0));
+            response.on_hover_text(
+                reset
+                    .with_timezone(&Local)
+                    .format("%Y-%m-%d %H:%M %Z")
+                    .to_string(),
+            );
+        } else {
+            ui.label(
+                RichText::new("Reset unavailable")
+                    .size(11.0)
+                    .color(ui.visuals().weak_text_color()),
+            );
+        }
+    });
+}
+
+fn antigravity_rows(
+    rows: &[QuotaObservation],
+) -> Vec<(String, Option<&QuotaObservation>, Option<&QuotaObservation>)> {
+    let mut output = Vec::new();
+    for pool in ["Gemini Models", "Claude and GPT models"] {
+        let five = rows.iter().find(|r| {
+            r.shared_pool_id.as_deref() == Some(&format!("antigravity:{pool}"))
+                && r.window.as_deref() == Some("5h")
+        });
+        let weekly = rows.iter().find(|r| {
+            r.shared_pool_id.as_deref() == Some(&format!("antigravity:{pool}"))
+                && r.window.as_deref() == Some("weekly")
+        });
+        if five.is_some() || weekly.is_some() {
+            output.push((pool.to_string(), five, weekly));
+        }
+    }
+    output
+}
+
 impl eframe::App for App {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+        apply_theme(ctx, self.theme);
         while self.show_rx.try_recv().is_ok() {
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         }
-        egui::CentralPanel::default().show(ctx, |ui| {
-            ui.heading(RichText::new("lowercase quotum").strong());
-            ui.label("Windows AI subscription usage");
-            ui.separator();
-            let rows = self.observations.lock().unwrap().clone();
-            if rows.is_empty() {
-                ui.label(
-                    RichText::new("Antigravity: no observations")
-                        .color(Color32::from_rgb(170, 120, 40)),
-                );
-                if let Some(error) = self.last_error.lock().unwrap().as_ref() {
-                    ui.label(RichText::new(error).color(Color32::from_rgb(180, 55, 55)));
-                }
-            } else {
-                ui.label(RichText::new("Antigravity — Shared family allowance").strong());
-                let mut group = String::new();
-                for row in &rows {
-                    let name = row
-                        .shared_pool_id
-                        .as_deref()
-                        .unwrap_or("Antigravity")
-                        .replace("antigravity:", "");
-                    if name != group {
-                        group = name.clone();
-                        ui.add_space(8.0);
-                        ui.label(RichText::new(&group).strong());
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        }
+
+        egui::CentralPanel::default()
+            .frame(egui::Frame::central_panel(&ctx.style()).fill(ctx.style().visuals.panel_fill))
+            .show(ctx, |ui| {
+                ui.set_min_width(390.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("quotum").size(18.0).strong());
+                    ui.add_space((ui.available_width() - 112.0).max(0.0));
+                    if icon_button(ui, "↻", 28.0) && !*self.refreshing.lock().unwrap() {
+                        let observations = self.observations.clone();
+                        let error = self.last_error.clone();
+                        let refreshing = self.refreshing.clone();
+                        std::thread::spawn(move || App::refresh(observations, error, refreshing));
                     }
-                    let remaining = row.remaining_fraction;
-                    let used = row.used_fraction;
+                    let theme_icon = match self.theme {
+                        Theme::System => "◐",
+                        Theme::Light => "☀",
+                        Theme::Dark => "◑",
+                    };
+                    if icon_button(ui, theme_icon, 28.0) {
+                        self.theme = match self.theme {
+                            Theme::System => Theme::Light,
+                            Theme::Light => Theme::Dark,
+                            Theme::Dark => Theme::System,
+                        };
+                    }
+                    icon_button(ui, "⚙", 28.0);
+                    if icon_button(ui, "×", 28.0) {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                    }
+                });
+                ui.add_space(8.0);
+                let rows = self.observations.lock().unwrap().clone();
+                if rows.is_empty() {
+                    ui.label(
+                        RichText::new("Antigravity unavailable")
+                            .color(ui.visuals().weak_text_color()),
+                    );
+                } else {
                     ui.horizontal(|ui| {
-                        ui.label(&row.category);
-                        if let Some(reset) = row.reset_at {
-                            let countdown = row
-                                .countdown(Utc::now())
-                                .unwrap_or_else(|| "unavailable".into());
-                            ui.label(format!(
-                                "{} · {}",
-                                reset.with_timezone(&Local).format("%Y-%m-%d %H:%M %Z"),
-                                countdown
-                            ));
-                        } else {
-                            ui.label("reset unavailable");
-                        }
+                        provider_mark(ui, "AG");
+                        ui.label(RichText::new("Antigravity").strong());
+                        ui.label(
+                            RichText::new("Shared")
+                                .size(11.0)
+                                .color(ui.visuals().weak_text_color()),
+                        );
                     });
-                    if let (Some(remaining), Some(used)) = (remaining, used) {
-                        ui.label(format!(
-                            "remaining {:.0}%  /  used {:.0}%  /  {}",
-                            remaining * 100.0,
-                            used * 100.0,
-                            row.window.as_deref().unwrap_or("window unavailable")
-                        ));
-                        ui.add(ProgressBar::new(remaining as f32).show_percentage());
-                    } else {
-                        ui.label("usage unavailable");
+                    ui.add_space(8.0);
+                    for (pool, five, weekly) in antigravity_rows(&rows) {
+                        ui.label(RichText::new(pool).size(12.0).strong());
+                        ui.columns(2, |columns| {
+                            quota_bar(&mut columns[0], "5 hour", five, Utc::now());
+                            quota_bar(&mut columns[1], "Weekly", weekly, Utc::now());
+                        });
+                        ui.add_space(10.0);
                     }
-                    ui.separator();
                 }
-            }
-            ui.label(RichText::new("ChatGPT Plus / Codex").strong());
-            ui.label("Not connected");
-            ui.label(RichText::new("Gemini — Account 1").strong());
-            ui.label("Not connected");
-            ui.label(RichText::new("Gemini — Account 2").strong());
-            ui.label("Not connected");
-            ui.label(RichText::new("Claude Free").strong());
-            ui.label("Not connected");
-            ui.separator();
-            ui.horizontal(|ui| {
-                if ui.button("Refresh").clicked() && !*self.refreshing.lock().unwrap() {
-                    let observations = self.observations.clone();
-                    let error = self.last_error.clone();
-                    let refreshing = self.refreshing.clone();
-                    std::thread::spawn(move || App::refresh(observations, error, refreshing));
+                ui.separator();
+                for (mark, name) in [
+                    ("C", "ChatGPT"),
+                    ("G", "Gemini"),
+                    ("G", "Gemini"),
+                    ("C", "Claude"),
+                ] {
+                    ui.horizontal(|ui| {
+                        provider_mark(ui, mark);
+                        ui.label(name);
+                        ui.add_space((ui.available_width() - 58.0).max(0.0));
+                        if text_button(ui, "Connect", 58.0) {}
+                    });
+                    ui.add_space(5.0);
                 }
-                if *self.refreshing.lock().unwrap() {
-                    ui.label("Refreshing...");
+                if let Some(error) = self.last_error.lock().unwrap().as_ref() {
+                    ui.label(
+                        RichText::new(error)
+                            .size(11.0)
+                            .color(Color32::from_rgb(210, 70, 70)),
+                    );
                 }
+                ui.add_space(5.0);
+                ui.label(
+                    RichText::new(format!(
+                        "Refreshed {}",
+                        self.last_refresh.with_timezone(&Local).format("%H:%M")
+                    ))
+                    .size(10.0)
+                    .color(ui.visuals().weak_text_color()),
+                );
             });
-            ui.label(format!(
-                "Last successful provider observation: {}",
-                self.last_refresh
-                    .with_timezone(&Local)
-                    .format("%Y-%m-%d %H:%M:%S %Z")
-            ));
-            if matches!(
-                rows.first().map(|r| r.freshness.clone()),
-                Some(Freshness::Stale) | Some(Freshness::Unavailable)
-            ) {
-                ui.label(RichText::new("Data stale or unavailable").color(Color32::RED));
-            }
-        });
     }
 }
 
@@ -197,12 +362,14 @@ fn main() -> eframe::Result<()> {
     });
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([520.0, 650.0])
-            .with_title("lowercase quotum"),
+            .with_inner_size([420.0, 620.0])
+            .with_decorations(false)
+            .with_always_on_top()
+            .with_title("quotum"),
         ..Default::default()
     };
     eframe::run_native(
-        "lowercase quotum",
+        "quotum",
         options,
         Box::new(|_| {
             Ok(Box::new(App {
@@ -211,6 +378,7 @@ fn main() -> eframe::Result<()> {
                 last_error,
                 refreshing,
                 last_refresh: Utc::now(),
+                theme: Theme::System,
             }))
         }),
     )
