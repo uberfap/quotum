@@ -1,14 +1,47 @@
 {
   "manifest_version": 2,
   "name": "quotum companion",
-  "version": "0.1.0",
+  "version": "0.2.0",
+  "description": "Passive quota observer for Gemini and Claude Free in Zen Browser.",
   "browser_specific_settings": {
-    "gecko": { "id": "quotum-companion@uberfap" }
+    "gecko": {
+      "id": "quotum-companion@uberfap",
+      "strict_min_version": "115.0"
+    }
   },
-  "permissions": ["nativeMessaging", "https://gemini.google.com/*", "https://claude.ai/*"],
-  "background": { "scripts": ["background.js"] },
+  "icons": {
+    "48": "icon.svg",
+    "96": "icon.svg"
+  },
+  "permissions": [
+    "nativeMessaging",
+    "storage",
+    "alarms",
+    "https://gemini.google.com/*",
+    "https://claude.ai/*"
+  ],
+  "background": {
+    "scripts": ["background.js"]
+  },
+  "browser_action": {
+    "default_title": "quotum companion",
+    "default_icon": "icon.svg",
+    "default_popup": "popup.html"
+  },
   "content_scripts": [
-    { "matches": ["https://claude.ai/*"], "js": ["claude-observer.js"], "run_at": "document_idle" },
-    { "matches": ["https://gemini.google.com/*"], "js": ["gemini-observer.js"], "run_at": "document_idle" }
+    {
+      "matches": ["https://gemini.google.com/*"],
+      "js": ["gemini-observer.js"],
+      "run_at": "document_start"
+    },
+    {
+      "matches": ["https://claude.ai/*"],
+      "js": ["claude-observer.js"],
+      "run_at": "document_start"
+    }
+  ],
+  "web_accessible_resources": [
+    "gemini-injector.js",
+    "claude-injector.js"
   ]
 }

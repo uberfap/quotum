@@ -115,20 +115,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 
 [[package]]
-name = "app"
-version = "0.1.0"
-dependencies = [
- "log",
- "quotum-core",
- "quotum-providers",
- "serde",
- "serde_json",
- "tauri",
- "tauri-build",
- "tauri-plugin-log",
-]
-
-[[package]]
 name = "async-channel"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2518,6 +2504,7 @@ dependencies = [
  "clap",
  "quotum-core",
  "quotum-providers",
+ "serde",
  "serde_json",
 ]
 
@@ -2527,6 +2514,21 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "quotum-desktop"
+version = "0.1.0"
+dependencies = [
+ "log",
+ "quotum-core",
+ "quotum-providers",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-log",
 ]
 
 [[package]]

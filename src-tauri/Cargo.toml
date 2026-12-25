@@ -1,17 +1,15 @@
 [package]
-name = "app"
+name = "quotum-desktop"
 version = "0.1.0"
-description = "A Tauri App"
-authors = ["you"]
-license = ""
-repository = ""
+description = "quotum — Unified AI subscription usage monitor for Windows"
+authors = ["uberfap"]
+license = "MIT"
+repository = "https://github.com/uberfap/quotum"
 edition = "2024"
 rust-version = "1.92"
 
-# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
-
 [lib]
-name = "app_lib"
+name = "quotum_desktop_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]

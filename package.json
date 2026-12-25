@@ -1,7 +1,7 @@
 {
   "name": "quotum",
   "version": "1.0.0",
-  "description": "lowercase quotum is a Windows-first, local-only AI subscription usage monitor.",
+  "description": "Unified AI subscription usage monitor for Windows",
   "main": "index.js",
   "directories": {
     "doc": "docs"

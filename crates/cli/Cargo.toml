@@ -8,9 +8,14 @@ license.workspace = true
 name = "quotum"
 path = "src/main.rs"
 
+[[bin]]
+name = "quotum-host"
+path = "src/native_host.rs"
+
 [dependencies]
 quotum-core = { path = "../core" }
 quotum-providers = { path = "../providers" }
 chrono.workspace = true
 clap = { version = "4", features = ["derive"] }
+serde.workspace = true
 serde_json.workspace = true

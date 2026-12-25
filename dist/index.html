@@ -1,40 +1,62 @@
 <!doctype html>
-<html>
+<html lang="en">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<style>
-:root{color-scheme:light dark;--bg:#f7f7f5;--fg:#171717;--muted:#777;--line:#dededb;--track:#e6e6e2;--ok:#4d7258;--warn:#a87930;--bad:#b84d4d}
-@media(prefers-color-scheme:dark){:root{--bg:#171717;--fg:#f2f2ef;--muted:#999;--line:#343434;--track:#303030}}
-*{box-sizing:border-box} body{margin:0;background:var(--bg);color:var(--fg);font:12px/1.35 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif} 
-.titlebar{height:44px;display:grid;grid-template-columns:minmax(70px,1fr) auto;align-items:center;padding:0 8px 0 12px;border-bottom:1px solid var(--line);user-select:none;overflow:hidden}.titlebar .title{font-weight:650;font-size:14px}.titlebar-actions{display:flex;gap:1px}.titlebar button{width:24px;height:24px;border:0;background:none;color:var(--fg);border-radius:6px;padding:0}.titlebar button:hover{background:var(--track)}
-main{height:calc(100vh - 44px);padding:12px 14px;overflow-y:auto;overflow-x:hidden}.provider{margin-bottom:14px}.provider-head{display:flex;align-items:center;gap:8px;margin-bottom:8px}.mark{width:26px;height:26px;border:1px solid var(--line);border-radius:7px;display:grid;place-items:center;font-size:10px}.mark svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.5}.provider-name{font-weight:650}.account{color:var(--muted);font-size:11px}.group-name{font-size:11px;font-weight:650;margin:8px 0 4px}.quotas{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px}.quotas>*{min-width:0}.quota-label{color:var(--muted);font-size:10px}.remaining{font-size:20px;font-weight:650;margin:2px 0}.remaining-label{font-size:8px;color:var(--muted);text-transform:uppercase;letter-spacing:.04em}.track{height:3px;background:var(--track);border-radius:3px;overflow:hidden;margin:5px 0}.fill{height:100%;background:var(--fg)}.fill.warn{background:var(--warn)}.fill.bad{background:var(--bad)}.reset{font-size:10px;color:var(--muted)}hr{border:0;border-top:1px solid var(--line);margin:10px 0}.connection{display:flex;align-items:center;gap:8px;padding:7px 0}.connection .name{flex:1;min-width:0}.connection button{border:1px solid var(--line);background:transparent;color:var(--fg);border-radius:6px;padding:5px 9px;font-size:11px}.notice{color:var(--muted);font-size:10px;margin-top:8px}
-</style>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>quotum</title>
+  <link rel="stylesheet" href="styles.css">
 </head>
 <body>
-<div class="titlebar" data-tauri-drag-region><div class="title" data-tauri-drag-region>quotum</div><div class="titlebar-actions" data-tauri-drag-region="false"><button id="refresh" title="Refresh">↻</button><button id="theme" title="Theme">◐</button><button id="minimize" title="Minimize">—</button><button id="close" title="Close">×</button></div></div>
-<main>
-<section id="content"></section>
-<hr>
-<div class="connection"><span class="mark">G</span><span class="name">Gemini Account 1</span><button data-connect="gemini">Connect</button></div>
-<div class="connection"><span class="mark">G</span><span class="name">Gemini Account 2</span><button data-connect="gemini">Connect</button></div>
-<div class="connection"><span class="mark">C</span><span class="name">Claude Free</span><button data-connect="claude">Connect</button></div>
-<div class="notice" id="notice"></div>
-</main>
-<script>
-const invoke=(cmd,args={})=>window.__TAURI_INTERNALS__.invoke(cmd,args);
-const pct=v=>v==null?'Unavailable':`${Math.round(v*100)}%`;
-const countdown=r=>r?(()=>{let d=new Date(r)-new Date();if(d<=0)return 'Reset due';let m=Math.floor(d/60000),h=Math.floor(m/60),day=Math.floor(h/24);return day?`${day}d ${h%24}h`:h?`${h}h ${m%60}m`:`${m}m`})(): 'Reset unavailable';
-function bar(row){const v=row&&row.remaining_fraction;if(v==null)return `<div class="quota-label">Unavailable</div><div class="remaining">—</div><div class="remaining-label">remaining capacity</div><div class="track"><div class="fill" style="width:0"></div></div><div class="reset">Unavailable</div>`;let p=Math.round(v*100),c=p<=10?'bad':p<=30?'warn':'';const exact=row.reset_at?new Date(row.reset_at).toLocaleString():'';return `<div class="quota-label">${row.window==='5h'?'5 hour':'Weekly'}</div><div class="remaining">${p}%</div><div class="remaining-label">remaining capacity</div><div class="track"><div class="fill ${c}" style="width:${p}%"></div></div><div class="reset" title="${exact}">${countdown(row.reset_at)}</div>`}
-function provider(mark,name,account,groups){const icon=mark==='C'?'<svg viewBox="0 0 24 24"><path d="M7 5h10v14H7zM9 8h6M9 12h6M9 16h4"/></svg>':mark==='G'?'<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 4v16M4 12h16"/></svg>':'<svg viewBox="0 0 24 24"><path d="M5 18V6l7 12 7-12v12"/></svg>';return `<section class="provider"><div class="provider-head"><span class="mark">${icon}</span><div><div class="provider-name">${name}</div><div class="account">${account}</div></div></div>${groups.map(g=>`<div class="group-name">${g.name}</div><div class="quotas">${bar(g.five)}${bar(g.weekly)}</div>`).join('')}</section>`}
-async function refresh(){try{const rows=await invoke('status');let ant=new Map(),codex=rows.filter(r=>r.provider==='chatgpt-codex');for(const r of rows.filter(r=>r.provider==='antigravity')){let id=r.shared_pool_id||'Antigravity';if(!ant.has(id))ant.set(id,{name:id.replace('antigravity:',''),five:null,weekly:null});let g=ant.get(id);if(r.window==='5h')g.five=r;if(r.window==='weekly')g.weekly=r}let html='';for(const g of ant.values())html+=provider('A','Antigravity','Shared family allowance',[{name:g.name,five:g.five,weekly:g.weekly}]);if(codex.length)html+=provider('C','ChatGPT','Codex Plus',[{name:'Shared allowance',five:codex.find(r=>r.window==='5h'),weekly:codex.find(r=>r.window==='weekly')}]);document.getElementById('content').innerHTML=html||'<div class="notice">No verified observations available.</div>'}catch(e){document.getElementById('notice').textContent=String(e)}}refresh();document.getElementById('refresh').onclick=refresh;
-document.getElementById('minimize').onclick=()=>invoke('minimize');document.getElementById('close').onclick=()=>invoke('close');
-document.getElementById('theme').onclick=()=>{
-  const dark=document.documentElement.dataset.theme==='dark';
-  document.documentElement.dataset.theme=dark?'light':'dark';
-  document.documentElement.style.colorScheme=dark?'light':'dark';
-};
-document.querySelectorAll('[data-connect]').forEach(b=>b.onclick=async()=>{b.disabled=true;document.getElementById('notice').textContent=await invoke('connect',{provider:b.dataset.connect})});
-</script>
+  <div class="app">
+    <header class="toolbar">
+      <div class="brand">
+        <svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true">
+          <rect x="1.5" y="1.5" width="21" height="21" rx="5" fill="currentColor" opacity="0.1"/>
+          <circle cx="11.5" cy="10.8" r="5.6" fill="none" stroke="currentColor" stroke-width="2.1"/>
+          <line x1="17.1" y1="10.8" x2="17.1" y2="20" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"/>
+        </svg>
+        <span class="brand-name">quotum</span>
+        <span class="brand-meta" id="header-meta"></span>
+      </div>
+      <div class="toolbar-actions">
+        <button class="icon-btn" id="btn-refresh" title="Refresh quotas" aria-label="Refresh">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/>
+          </svg>
+        </button>
+        <button class="icon-btn" id="btn-theme" title="Theme: System" aria-label="Toggle theme">
+          <svg id="theme-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 1 0 16z" fill="currentColor"/>
+          </svg>
+        </button>
+        <button class="icon-btn" id="btn-settings" title="Settings & Accounts" aria-label="Settings">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="3"/>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+          </svg>
+        </button>
+        <button class="icon-btn" id="btn-open-main" title="Open full window" aria-label="Open full window" style="display:none">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/>
+            <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <div class="col-headers" id="col-headers">
+      <span>Current / 5-hour</span>
+      <span>Weekly</span>
+    </div>
+
+    <main id="main"></main>
+
+    <footer class="footer">
+      <span id="footer-updated">Loading…</span>
+      <span id="footer-right"></span>
+    </footer>
+  </div>
+
+  <script src="app.js"></script>
 </body>
 </html>

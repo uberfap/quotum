@@ -1,0 +1,280 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>quotum companion</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0b0b0b;
+      --surface: #141414;
+      --border: #262626;
+      --text: #f2f2f2;
+      --muted: #8b8b8b;
+      --accent: #ffffff;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      width: 320px;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-size: 12px;
+      line-height: 1.45;
+    }
+
+    .container {
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 10px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-weight: 600;
+      letter-spacing: 0.02em;
+      font-size: 13px;
+    }
+
+    .brand img {
+      width: 18px;
+      height: 18px;
+    }
+
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      font-size: 11px;
+      color: var(--muted);
+    }
+
+    .status-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: #555555;
+    }
+
+    .status-pill[data-state="connected"] {
+      color: var(--text);
+      border-color: #3f3f3f;
+    }
+
+    .status-pill[data-state="connected"] .status-dot {
+      background: #f2f2f2;
+    }
+
+    .status-pill[data-state="pairing_required"] .status-dot {
+      background: #a3a3a3;
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .section-title {
+      font-size: 10px;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--muted);
+      margin: 0;
+    }
+
+    .pairing-row {
+      display: flex;
+      gap: 6px;
+    }
+
+    input[type="password"],
+    input[type="text"] {
+      flex: 1;
+      min-width: 0;
+      background: var(--bg);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 6px 8px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 11px;
+      outline: none;
+    }
+
+    input:focus {
+      border-color: #666666;
+    }
+
+    button {
+      background: var(--text);
+      color: var(--bg);
+      border: 1px solid var(--text);
+      border-radius: 6px;
+      padding: 6px 10px;
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+
+    button:hover {
+      opacity: 0.9;
+    }
+
+    button.secondary {
+      background: transparent;
+      color: var(--text);
+      border-color: var(--border);
+    }
+
+    button.secondary:hover {
+      border-color: #555555;
+    }
+
+    button:disabled {
+      opacity: 0.45;
+      cursor: default;
+    }
+
+    .hint {
+      font-size: 11px;
+      color: var(--muted);
+      margin: 0;
+      word-break: break-word;
+    }
+
+    .obs-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .obs-item {
+      border-top: 1px solid var(--border);
+      padding-top: 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .obs-item:first-child {
+      border-top: none;
+      padding-top: 0;
+    }
+
+    .obs-head {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 6px;
+    }
+
+    .obs-title {
+      font-weight: 600;
+      color: var(--text);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .obs-meta {
+      font-size: 10px;
+      color: var(--muted);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      white-space: nowrap;
+    }
+
+    .metrics {
+      display: flex;
+      gap: 10px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 11px;
+      color: var(--text);
+    }
+
+    .metric-label {
+      color: var(--muted);
+      margin-right: 3px;
+    }
+
+    .actions {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+    }
+
+    .actions button {
+      flex: 1;
+    }
+
+    .feedback {
+      font-size: 11px;
+      color: var(--muted);
+      min-height: 15px;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div class="brand">
+        <img src="icon.svg" alt="" />
+        <span>quotum</span>
+      </div>
+      <div id="status-pill" class="status-pill" data-state="disconnected">
+        <span class="status-dot"></span>
+        <span id="status-text">Disconnected</span>
+      </div>
+    </header>
+
+    <section class="card">
+      <h2 class="section-title">Native Host Pairing</h2>
+      <div class="pairing-row">
+        <input id="pairing-token" type="password" placeholder="Pairing token (optional)" autocomplete="off" />
+        <button id="save-pairing" type="button">Pair</button>
+      </div>
+      <p id="pairing-hint" class="hint"></p>
+    </section>
+
+    <section class="card">
+      <h2 class="section-title">Observed Accounts</h2>
+      <div id="observations" class="obs-list">
+        <p class="hint">No observations yet. Open Gemini or Claude Free.</p>
+      </div>
+    </section>
+
+    <div class="actions">
+      <button id="sync-gemini" type="button">Sync Gemini now</button>
+      <button id="reconnect" class="secondary" type="button">Reconnect</button>
+    </div>
+    <div id="feedback" class="feedback"></div>
+  </div>
+  <script src="popup.js"></script>
+</body>
+</html>

@@ -1,21 +1,50 @@
-// Observe only quota metadata already rendered or returned by normal Claude chat replies.
-// Conversation text is never collected or transmitted.
-const observed = () => {
-  const text = document.body?.innerText || "";
-  const session = text.match(/(?:session|5-hour)[^\d]{0,20}(\d{1,3})%/i);
-  const weekly = text.match(/weekly[^\d]{0,20}(\d{1,3})%/i);
-  if (session || weekly) {
-    browser.runtime.sendMessage({
-      provider: "claude",
-      observation: {
-        session_percent: session ? Number(session[1]) : null,
-        weekly_percent: weekly ? Number(weekly[1]) : null,
-        observed_at: new Date().toISOString()
-      }
-    });
-  }
-};
+"use strict";
 
-const observer = new MutationObserver(observed);
-observer.observe(document.documentElement, { childList: true, subtree: true, characterData: true });
-observed();
+// Isolated content script for Claude Free. Injects claude-injector.js into the
+// page main world at document_start and relays quota limit metadata to background.js.
+// Never sends artificial prompts. Never reads or stores conversation content.
+
+(function initClaudeObserver() {
+  const INJECTOR_SOURCE = "quotum-claude-injector";
+
+  function injectMainWorldScript() {
+    const script = document.createElement("script");
+    script.src = browser.runtime.getURL("claude-injector.js");
+    script.async = false;
+    script.onload = () => script.remove();
+    script.onerror = () => script.remove();
+    const target = document.head || document.documentElement;
+    if (target) {
+      target.appendChild(script);
+    } else {
+      document.addEventListener(
+        "DOMContentLoaded",
+        () => {
+          (document.head || document.documentElement).appendChild(script);
+        },
+        { once: true }
+      );
+    }
+  }
+
+  window.addEventListener("message", (event) => {
+    if (event.source !== window) return;
+    if (event.origin !== window.location.origin) return;
+    const data = event.data;
+    if (!data || data.source !== INJECTOR_SOURCE || data.type !== "observation") return;
+
+    const payload = data.payload;
+    if (!payload || payload.provider !== "claude") return;
+
+    try {
+      const p = browser.runtime.sendMessage(payload);
+      if (p && typeof p.catch === "function") {
+        p.catch(() => {});
+      }
+    } catch (_) {
+      // Extension context may be reloading.
+    }
+  });
+
+  injectMainWorldScript();
+})();

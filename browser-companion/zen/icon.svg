@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="quotum">
+  <rect x="2" y="2" width="60" height="60" rx="14" fill="#111111" stroke="#2c2c2c" stroke-width="2" />
+  <circle cx="32" cy="30" r="16" fill="none" stroke="#3a3a3a" stroke-width="4.5" />
+  <path d="M 32 14 A 16 16 0 1 1 18.14 38" fill="none" stroke="#f5f5f5" stroke-width="4.5" stroke-linecap="round" />
+  <line x1="41" y1="39" x2="50" y2="50" stroke="#f5f5f5" stroke-width="4.5" stroke-linecap="round" />
+</svg>
