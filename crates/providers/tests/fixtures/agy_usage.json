@@ -1,0 +1,21 @@
+{
+  "status": "SUCCESS",
+  "command": {
+    "data": {
+      "groups": [
+        {
+          "name": "Gemini Models",
+          "description": "Models within this group: Gemini Neon, Gemini Carbon",
+          "buckets": [
+            {
+              "name": "Weekly Limit Remaining",
+              "window": "weekly",
+              "remaining_fraction": 0.75,
+              "reset_time": "2027-01-01T07:18:33Z"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}
